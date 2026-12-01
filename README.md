@@ -7,7 +7,7 @@ This UI is designed to help keep track of real-time battle stats and target perc
 - [TamperMonkey](https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo?hl=en-US)
 
 ### Latest version
-[v0.0.1](https://github.com/kernel-panic-torn/stat-build-tracker/blob/main/versions/v0.0.1-latest/stat-build-tracker.js)
+[Install v0.0.2 for Tampermonkey](https://raw.githubusercontent.com/sLurpiixD/stat-build-tracker/main/stat-build-tracker.user.js)
 
 ### Screenshots
 
