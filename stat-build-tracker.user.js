@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.2
+// @version      0.0.3
 // @description  Display current stats and target percentages based on build selection in Torn, with custom builds, storage, and conditional highlighting.
 // @author       kernel_panic [3572165]
 // @match        https://www.torn.com/gym.php*
@@ -12,6 +12,9 @@
 // ==/UserScript==
  
 GM_addStyle(`
+  [data-build-training="locked"] { opacity: .45 !important; cursor: not-allowed !important; }
+  [data-build-training="next"] { outline: 2px solid #94d82d; outline-offset: 2px; }
+
   .torn-stats-container {
     background: #333;
     color: #f0f0f0;
@@ -228,6 +231,64 @@ GM_addStyle(`
   let latestStats;
   let observedRoot;
 
+  const lockKey = "tornBuildTrainingLock";
+  let lockEnabled = localStorage.getItem(lockKey) !== "off";
+
+  function clearTrainingMarks(root) {
+    root?.querySelectorAll("[data-build-training]").forEach(button => {
+      button.removeAttribute("data-build-training");
+    });
+  }
+
+  function updateTrainingGuide(stats, build) {
+    const buttons = new Map();
+    for (const button of observedRoot.querySelectorAll("button[aria-label]")) {
+      const match = button.getAttribute("aria-label").trim().match(/^train\s+(strength|defen[cs]e|speed|dexterity)$/i);
+      if (match) buttons.set(button, match[1].toLowerCase().replace("defence", "defense"));
+    }
+
+    const available = new Set();
+    for (const [button, stat] of buttons) {
+      if (!button.matches(":disabled, [aria-disabled='true']") && !button.closest("[hidden], [inert]")) {
+        available.add(stat);
+      }
+    }
+
+    let next = null;
+    let largestGap = -Infinity;
+    for (const stat of statNames) {
+      if (!available.has(stat) || !(build[stat] > 0)) continue;
+      const gap = build[stat] - stats.shares[stat];
+      if (gap > largestGap) {
+        next = stat;
+        largestGap = gap;
+      }
+    }
+
+    clearTrainingMarks(observedRoot);
+    for (const [button, stat] of buttons) {
+      if (stat === next) button.dataset.buildTraining = "next";
+      else if (lockEnabled && next) button.dataset.buildTraining = "locked";
+    }
+    const status = document.getElementById("buildTrainingStatus");
+    if (next) {
+      const name = next[0].toUpperCase() + next.slice(1);
+      status.textContent = "Train " + name + " next · " + stats[next + "Percentage"] + "% now / " + build[next] + "% target";
+    } else {
+      status.textContent = "Waiting for an available Train button with a positive build target.";
+    }
+  }
+
+  function guardTraining(event) {
+    const button = event.type === "submit" ? event.submitter : event.target.closest?.("button");
+    if (button?.dataset.buildTraining === "locked" && observedRoot?.contains(button)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }
+  document.addEventListener("click", guardTraining, true);
+  document.addEventListener("submit", guardTraining, true);
+
   function readGymStats(root) {
     const values = {};
     for (const item of root.querySelectorAll("li")) {
@@ -244,10 +305,11 @@ GM_addStyle(`
     if (!statNames.every(name => Number.isFinite(values[name]))) return null;
 
     const total = statNames.reduce((sum, name) => sum + values[name], 0);
-    const stats = { total: formatNumber(total) };
+    const stats = { total: formatNumber(total), shares: {} };
     for (const name of statNames) {
       stats[name] = formatNumber(values[name]);
-      stats[name + "Percentage"] = (total ? values[name] / total * 100 : 0).toFixed(2);
+      stats.shares[name] = total ? values[name] / total * 100 : 0;
+      stats[name + "Percentage"] = stats.shares[name].toFixed(2);
     }
     return stats;
   }
@@ -255,6 +317,7 @@ GM_addStyle(`
   function refreshStats() {
     const stats = observedRoot && readGymStats(observedRoot);
     if (!stats) {
+      clearTrainingMarks(observedRoot);
       latestStats = null;
       const panel = document.getElementById("statsContainer");
       if (panel) panel.hidden = true;
@@ -270,8 +333,12 @@ GM_addStyle(`
     const root = document.getElementById("gymroot");
     if (root === observedRoot) return;
     gymObserver.disconnect();
+    clearTrainingMarks(observedRoot);
     observedRoot = root;
-    if (root) gymObserver.observe(root, { childList: true, subtree: true, characterData: true });
+    if (root) gymObserver.observe(root, {
+      childList: true, subtree: true, characterData: true,
+      attributeFilter: ["disabled", "aria-disabled", "aria-label", "hidden", "inert"],
+    });
     refreshStats();
   }
 
@@ -321,6 +388,8 @@ GM_addStyle(`
             <div class="build-dropdown">
                 <select id="buildSelector"></select>
             </div>
+            <p id="buildTrainingStatus"></p>
+            <label><input type="checkbox" id="buildTrainingLock"> Lock other Train buttons</label>
             <div id="statsDisplay"></div>
             <button class="add-build-button" id="showAddBuildForm">ADD BUILD</button>
             <form class="add-build-form" id="addBuildForm">
@@ -351,6 +420,14 @@ GM_addStyle(`
   function setupEventListeners(builds) {
     const buildSelector = document.getElementById("buildSelector");
  
+    const toggle = document.getElementById("buildTrainingLock");
+    toggle.checked = lockEnabled;
+    toggle.addEventListener("change", () => {
+      lockEnabled = toggle.checked;
+      localStorage.setItem(lockKey, lockEnabled ? "on" : "off");
+      if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value]);
+    });
+
     buildSelector.addEventListener("change", (e) => {
       saveSelectedBuild(e.target.value);
       if (latestStats) updateStatsDisplay(latestStats, e.target.value, builds);
@@ -411,6 +488,7 @@ GM_addStyle(`
  
   function updateStatsDisplay(stats, build, builds) {
     const targetStats = builds[build];
+    updateTrainingGuide(stats, targetStats);
     const statsDisplay = document.getElementById("statsDisplay");
  
     const rows = [
