@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.4
+// @version      0.0.5
 // @description  Display current stats and target percentages based on build selection in Torn, with custom builds, storage, and conditional highlighting.
 // @author       kernel_panic [3572165]
 // @match        https://www.torn.com/gym.php*
@@ -312,6 +312,14 @@ GM_addStyle(`
     return { message: "No estimated batch preserves the specialist gym cutoffs." };
   }
 
+  function happyJumpTip(stat, values, mode) {
+    const cutoff = mode === "dvd" ? 800000 : 400000;
+    if (mode === "off" || !stat || !(values[stat] >= cutoff)) return "";
+    const name = stat[0].toUpperCase() + stat.slice(1);
+    return name + " has reached the " + cutoff.toLocaleString("en-US") +
+      " per-stat guideline. Prefer regular training over stacking energy for a happy jump.";
+  }
+
   function updateTrainingGuide(stats, build) {
     const buttons = new Map();
     for (const button of observedRoot.querySelectorAll("button[aria-label]")) {
@@ -347,6 +355,9 @@ GM_addStyle(`
       }
       else if (lockEnabled && next) button.dataset.buildTraining = "locked";
     }
+    const tip = id("happyJumpTip");
+    tip.textContent = happyJumpTip(next, stats.values, id("jumpGuideline").value);
+    tip.hidden = !tip.textContent;
     const status = document.getElementById("buildTrainingStatus");
     if (plan) status.textContent = plan.message;
     else if (next) {
@@ -471,6 +482,8 @@ GM_addStyle(`
                 <select id="buildSelector"></select>
             </div>
             <p id="buildTrainingStatus"></p>
+            <p id="happyJumpTip" hidden></p>
+            <label>Happy-jump reminder <select id="jumpGuideline"><option value="standard">Standard · 400k per stat</option><option value="dvd">10★ Adult Novelties + eDVD · 800k per stat</option><option value="off">Off</option></select></label>
             <label><input type="checkbox" id="buildTrainingLock"> Lock other Train buttons</label>
             <details id="spreadPanel"><summary>Session energy planner</summary>
               <label><input type="checkbox" id="spreadEnabled"> Use gain-weighted spread</label>
@@ -519,6 +532,12 @@ GM_addStyle(`
     const redraw = () => {
       if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value]);
     };
+    const guideline = id("jumpGuideline");
+    guideline.value = localStorage.getItem("tornHappyJumpGuideline") || "standard";
+    guideline.addEventListener("change", () => {
+      localStorage.setItem("tornHappyJumpGuideline", guideline.value);
+      redraw();
+    });
     id("spreadPanel").addEventListener("input", redraw);
     id("spreadReset").addEventListener("click", () => {
       spent = 0;
