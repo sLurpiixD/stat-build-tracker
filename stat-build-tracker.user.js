@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.5
+// @version      0.0.6
 // @description  Display current stats and target percentages based on build selection in Torn, with custom builds, storage, and conditional highlighting.
 // @author       kernel_panic [3572165]
 // @match        https://www.torn.com/gym.php*
@@ -355,6 +355,11 @@ GM_addStyle(`
       }
       else if (lockEnabled && next) button.dataset.buildTraining = "locked";
     }
+    const fill = id("buildFillAmount");
+    const caption = plan?.batch ? "Set " + next + " ×" + plan.batch : "";
+    if (fill.textContent !== caption) id("buildFillStatus").textContent = "";
+    fill.textContent = caption;
+    fill.hidden = !caption;
     const tip = id("happyJumpTip");
     tip.textContent = happyJumpTip(next, stats.values, id("jumpGuideline").value);
     tip.hidden = !tip.textContent;
@@ -368,11 +373,50 @@ GM_addStyle(`
     }
   }
 
+  function quantityField(button) {
+    for (let group = button.parentElement; group && group !== observedRoot; group = group.parentElement) {
+      if (group.querySelectorAll('button[aria-label^="train " i]').length !== 1) return null;
+      const fields = [...group.querySelectorAll('input[type="number"], input[type="text"], input[type="tel"], input:not([type])')]
+        .filter(field => !field.readOnly && !field.matches(":disabled") && field.getClientRects().length);
+      if (fields.length) return fields.length === 1 ? fields[0] : null;
+    }
+    return null;
+  }
+
+  function setTrainAmount() {
+    const buttons = [...observedRoot.querySelectorAll('button[data-build-training="next"][data-build-batch]')]
+      .filter(button => button.getClientRects().length && !button.matches(":disabled, [aria-disabled='true']"));
+    const button = buttons.length === 1 ? buttons[0] : null;
+    const field = button && quantityField(button);
+    const status = id("buildFillStatus");
+    const quantity = Number(button?.dataset.buildBatch);
+    if (!field || !Number.isSafeInteger(quantity) || quantity < 1) {
+      status.textContent = "Could not identify one active gym quantity field. Enter the suggested amount manually.";
+      return;
+    }
+    if ((field.max && quantity > Number(field.max)) || (field.min && quantity < Number(field.min))) {
+      status.textContent = "The suggested amount is outside the gym field’s current limits.";
+      return;
+    }
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    setter.call(field, String(quantity));
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+    const label = button.getAttribute("aria-label");
+    if (field.value === String(quantity) && field.isConnected && button.isConnected) {
+      status.textContent = "Set " + quantity + ". Click " + label + " in the gym.";
+      button.focus();
+    } else {
+      status.textContent = "Check the quantity in Torn before training.";
+    }
+  }
+
   function guardTraining(event) {
     const button = event.type === "submit" ? event.submitter : event.target.closest?.("button");
     if (button?.dataset.buildBatch && observedRoot?.contains(button)) {
       id("spreadStat").value = button.getAttribute("aria-label").trim().split(/\s+/).pop().toLowerCase().replace("defence", "defense");
-      id("spreadQty").value = button.dataset.buildBatch;
+      const field = quantityField(button);
+      id("spreadQty").value = field ? field.value : button.dataset.buildBatch;
     }
     if (button?.dataset.buildTraining === "locked" && observedRoot?.contains(button)) {
       event.preventDefault();
@@ -482,6 +526,8 @@ GM_addStyle(`
                 <select id="buildSelector"></select>
             </div>
             <p id="buildTrainingStatus"></p>
+            <button type="button" id="buildFillAmount" hidden></button>
+            <span id="buildFillStatus" role="status"></span>
             <p id="happyJumpTip" hidden></p>
             <label>Happy-jump reminder <select id="jumpGuideline"><option value="standard">Standard · 400k per stat</option><option value="dvd">10★ Adult Novelties + eDVD · 800k per stat</option><option value="off">Off</option></select></label>
             <label><input type="checkbox" id="buildTrainingLock"> Lock other Train buttons</label>
@@ -532,6 +578,7 @@ GM_addStyle(`
     const redraw = () => {
       if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value]);
     };
+    id("buildFillAmount").addEventListener("click", setTrainAmount);
     const guideline = id("jumpGuideline");
     guideline.value = localStorage.getItem("tornHappyJumpGuideline") || "standard";
     guideline.addEventListener("change", () => {
