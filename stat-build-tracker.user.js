@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.6
+// @version      0.0.7
 // @description  Display current stats and target percentages based on build selection in Torn, with custom builds, storage, and conditional highlighting.
 // @author       kernel_panic [3572165]
 // @match        https://www.torn.com/gym.php*
@@ -320,6 +320,18 @@ GM_addStyle(`
       " per-stat guideline. Prefer regular training over stacking energy for a happy jump.";
   }
 
+  // Use a short cycle so the next gym update can steer training toward the build again.
+  function buildBatch(next, build, shares, available, maxTrains) {
+    if (!Number.isSafeInteger(maxTrains) || maxTrains < 1) return 1;
+    const slots = Math.min(10, maxTrains);
+    const weight = stat => Math.max(0, 2 * build[stat] - shares[stat]);
+    const totalWeight = [...available].filter(stat => build[stat] > 0)
+      .reduce((sum, stat) => sum + weight(stat), 0);
+    return totalWeight ? Math.max(1, Math.round(slots * weight(next) / totalWeight)) : 1;
+  }
+
+  let lastAutoFill;
+
   function updateTrainingGuide(stats, build) {
     const buttons = new Map();
     for (const button of observedRoot.querySelectorAll("button[aria-label]")) {
@@ -347,19 +359,31 @@ GM_addStyle(`
 
     const plan = id("spreadEnabled").checked ? sessionPlan(stats, build, available) : null;
     if (plan) next = plan.stat;
+    const candidates = [...buttons].filter(([button, stat]) =>
+      stat === next && button.getClientRects().length && !button.matches(":disabled, [aria-disabled='true']"));
+    const field = candidates.length === 1 ? quantityField(candidates[0][0]) : null;
+    const batch = plan ? plan.batch : next && buildBatch(next, build, stats.shares, available, Number(field?.max));
+    const auto = id("buildAutoFill").checked;
     clearTrainingMarks(observedRoot);
     for (const [button, stat] of buttons) {
       if (stat === next) {
         button.dataset.buildTraining = "next";
-        if (plan?.batch) button.dataset.buildBatch = plan.batch;
+        if (batch) button.dataset.buildBatch = batch;
       }
       else if (lockEnabled && next) button.dataset.buildTraining = "locked";
     }
     const fill = id("buildFillAmount");
-    const caption = plan?.batch ? "Set " + next + " ×" + plan.batch : "";
-    if (fill.textContent !== caption) id("buildFillStatus").textContent = "";
+    const caption = batch ? "Set " + next + " ×" + batch : "";
+    if (!auto || !batch || fill.textContent !== caption) id("buildFillStatus").textContent = "";
     fill.textContent = caption;
-    fill.hidden = !caption;
+    fill.hidden = auto || !caption;
+    const key = [id("buildSelector").value, next, batch, stats.total, ...statNames.map(k => stats.values[k])].join("|");
+    if (auto && batch && (lastAutoFill?.key !== key || lastAutoFill.field !== field)) {
+      lastAutoFill = { key, field };
+      setTrainAmount(false);
+    } else if (!auto || !batch) {
+      lastAutoFill = null;
+    }
     const tip = id("happyJumpTip");
     tip.textContent = happyJumpTip(next, stats.values, id("jumpGuideline").value);
     tip.hidden = !tip.textContent;
@@ -383,7 +407,7 @@ GM_addStyle(`
     return null;
   }
 
-  function setTrainAmount() {
+  function setTrainAmount(moveFocus = true) {
     const buttons = [...observedRoot.querySelectorAll('button[data-build-training="next"][data-build-batch]')]
       .filter(button => button.getClientRects().length && !button.matches(":disabled, [aria-disabled='true']"));
     const button = buttons.length === 1 ? buttons[0] : null;
@@ -399,13 +423,15 @@ GM_addStyle(`
       return;
     }
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-    setter.call(field, String(quantity));
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-    field.dispatchEvent(new Event("change", { bubbles: true }));
+    if (field.value !== String(quantity)) {
+      setter.call(field, String(quantity));
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+    }
     const label = button.getAttribute("aria-label");
     if (field.value === String(quantity) && field.isConnected && button.isConnected) {
       status.textContent = "Set " + quantity + ". Click " + label + " in the gym.";
-      button.focus();
+      if (moveFocus) button.focus();
     } else {
       status.textContent = "Check the quantity in Torn before training.";
     }
@@ -413,7 +439,7 @@ GM_addStyle(`
 
   function guardTraining(event) {
     const button = event.type === "submit" ? event.submitter : event.target.closest?.("button");
-    if (button?.dataset.buildBatch && observedRoot?.contains(button)) {
+    if (button?.dataset.buildBatch && observedRoot?.contains(button) && id("spreadEnabled").checked) {
       id("spreadStat").value = button.getAttribute("aria-label").trim().split(/\s+/).pop().toLowerCase().replace("defence", "defense");
       const field = quantityField(button);
       id("spreadQty").value = field ? field.value : button.dataset.buildBatch;
@@ -454,6 +480,7 @@ GM_addStyle(`
   function refreshStats() {
     const stats = observedRoot && readGymStats(observedRoot);
     if (!stats) {
+      lastAutoFill = null;
       clearTrainingMarks(observedRoot);
       latestStats = null;
       const panel = document.getElementById("statsContainer");
@@ -525,6 +552,7 @@ GM_addStyle(`
             <div class="build-dropdown">
                 <select id="buildSelector"></select>
             </div>
+            <label><input type="checkbox" id="buildAutoFill"> Auto-fill quantity for selected build</label>
             <p id="buildTrainingStatus"></p>
             <button type="button" id="buildFillAmount" hidden></button>
             <span id="buildFillStatus" role="status"></span>
@@ -578,7 +606,13 @@ GM_addStyle(`
     const redraw = () => {
       if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value]);
     };
-    id("buildFillAmount").addEventListener("click", setTrainAmount);
+    const autoFill = id("buildAutoFill");
+    autoFill.checked = localStorage.getItem("tornBuildAutoFill") !== "off";
+    autoFill.addEventListener("change", () => {
+      localStorage.setItem("tornBuildAutoFill", autoFill.checked ? "on" : "off");
+      redraw();
+    });
+    id("buildFillAmount").addEventListener("click", () => setTrainAmount());
     const guideline = id("jumpGuideline");
     guideline.value = localStorage.getItem("tornHappyJumpGuideline") || "standard";
     guideline.addEventListener("change", () => {
