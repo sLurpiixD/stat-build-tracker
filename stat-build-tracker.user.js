@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.7
+// @version      0.0.8
 // @description  Display current stats and target percentages based on build selection in Torn, with custom builds, storage, and conditional highlighting.
 // @author       kernel_panic [3572165]
 // @match        https://www.torn.com/gym.php*
@@ -322,8 +322,8 @@ GM_addStyle(`
 
   // Use a short cycle so the next gym update can steer training toward the build again.
   function buildBatch(next, build, shares, available, maxTrains) {
-    if (!Number.isSafeInteger(maxTrains) || maxTrains < 1) return 1;
-    const slots = Math.min(10, maxTrains);
+    const slots = Number.isSafeInteger(maxTrains) ? Math.max(0, Math.min(10, maxTrains)) : 10;
+    if (!slots) return 0;
     const weight = stat => Math.max(0, 2 * build[stat] - shares[stat]);
     const totalWeight = [...available].filter(stat => build[stat] > 0)
       .reduce((sum, stat) => sum + weight(stat), 0);
@@ -341,7 +341,7 @@ GM_addStyle(`
 
     const available = new Set();
     for (const [button, stat] of buttons) {
-      if (!button.matches(":disabled, [aria-disabled='true']") && !button.closest("[hidden], [inert]")) {
+      if (button.getClientRects().length && !button.matches(":disabled, [aria-disabled='true']") && !button.closest("[hidden], [inert]")) {
         available.add(stat);
       }
     }
@@ -362,7 +362,7 @@ GM_addStyle(`
     const candidates = [...buttons].filter(([button, stat]) =>
       stat === next && button.getClientRects().length && !button.matches(":disabled, [aria-disabled='true']"));
     const field = candidates.length === 1 ? quantityField(candidates[0][0]) : null;
-    const batch = plan ? plan.batch : next && buildBatch(next, build, stats.shares, available, Number(field?.max));
+    const batch = plan ? plan.batch : next && buildBatch(next, build, stats.shares, available, field?.max?.trim() ? Number(field.max) : NaN);
     const auto = id("buildAutoFill").checked;
     clearTrainingMarks(observedRoot);
     for (const [button, stat] of buttons) {
@@ -376,11 +376,23 @@ GM_addStyle(`
     const caption = batch ? "Set " + next + " ×" + batch : "";
     if (!auto || !batch || fill.textContent !== caption) id("buildFillStatus").textContent = "";
     fill.textContent = caption;
-    fill.hidden = auto || !caption;
+    fill.hidden = !caption || (auto && !!field && !(lastAutoFill?.field === field && field.value !== String(batch)));
     const key = [id("buildSelector").value, next, batch, stats.total, ...statNames.map(k => stats.values[k])].join("|");
     if (auto && batch && (lastAutoFill?.key !== key || lastAutoFill.field !== field)) {
       lastAutoFill = { key, field };
       setTrainAmount(false);
+      // React can restore its old counter during the render following an input event.
+      const attempt = lastAutoFill;
+      requestAnimationFrame(() => {
+        if (attempt !== lastAutoFill || !field?.isConnected || field.value === String(batch)) return;
+        setTrainAmount(false);
+        requestAnimationFrame(() => {
+          if (lastAutoFill === attempt && field.isConnected && field.value !== String(batch)) {
+            fill.hidden = false;
+            id("buildFillStatus").textContent = "Torn reset the counter. Use Set to retry or enter the suggested amount.";
+          }
+        });
+      });
     } else if (!auto || !batch) {
       lastAutoFill = null;
     }
@@ -399,10 +411,17 @@ GM_addStyle(`
 
   function quantityField(button) {
     for (let group = button.parentElement; group && group !== observedRoot; group = group.parentElement) {
-      if (group.querySelectorAll('button[aria-label^="train " i]').length !== 1) return null;
+      const trainButtons = [...group.querySelectorAll("button[aria-label]")].filter(item =>
+        item.getClientRects().length && /^train\s+(strength|defen[cs]e|speed|dexterity)$/i.test(item.getAttribute("aria-label").trim()));
+      if (trainButtons.length !== 1 || trainButtons[0] !== button) return null;
       const fields = [...group.querySelectorAll('input[type="number"], input[type="text"], input[type="tel"], input:not([type])')]
         .filter(field => !field.readOnly && !field.matches(":disabled") && field.getClientRects().length);
-      if (fields.length) return fields.length === 1 ? fields[0] : null;
+      if (fields.length === 1) return fields[0];
+      if (fields.length > 1) {
+        const numeric = fields.filter(input => input.type === "number" || input.type === "tel" ||
+          input.inputMode === "numeric" || /amount|quantity|reps|times|trains/i.test([input.name, input.getAttribute("aria-label")].join(" ")));
+        return numeric.length === 1 ? numeric[0] : null;
+      }
     }
     return null;
   }
@@ -552,7 +571,7 @@ GM_addStyle(`
             <div class="build-dropdown">
                 <select id="buildSelector"></select>
             </div>
-            <label><input type="checkbox" id="buildAutoFill"> Auto-fill quantity for selected build</label>
+            <label><input type="checkbox" id="buildAutoFill"> Auto-fill quantity for selected build (v0.0.8)</label>
             <p id="buildTrainingStatus"></p>
             <button type="button" id="buildFillAmount" hidden></button>
             <span id="buildFillStatus" role="status"></span>
