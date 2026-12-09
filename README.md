@@ -7,7 +7,7 @@ This UI is designed to help keep track of real-time battle stats and target perc
 - [TamperMonkey](https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo?hl=en-US)
 
 ### Latest version
-[Install v0.0.6 for Tampermonkey](https://raw.githubusercontent.com/sLurpiixD/stat-build-tracker/main/stat-build-tracker.user.js)
+[Install v0.0.7 for Tampermonkey](https://raw.githubusercontent.com/sLurpiixD/stat-build-tracker/main/stat-build-tracker.user.js)
 
 ### Screenshots
 
@@ -22,10 +22,13 @@ This UI is designed to help keep track of real-time battle stats and target perc
 ### Features
 
 #### Session energy planner
-Open the optional planner to split a 100E, 150E or 400E budget. Enter your available energy, current gym cost and estimated points gained per single train for each available target stat. The highest-gain stat gets priority, and build shortfalls guide the batch order. Click **Set [stat] ×[quantity]** to fill the gym field, click Torn’s **Train** button, then record the actual successful batch. Session counters reset on page reload. The Isoyama + Frontline preset also checks projected batches against both specialist stat thresholds.
+Open the optional planner to split a 100E, 150E or 400E budget. Enter your available energy, current gym cost and estimated points gained per single train for each available target stat. The highest-gain stat gets priority, and build shortfalls guide the batch order. Check the prefilled quantity, click Torn’s **Train** button, then record the actual successful batch. Session counters reset on page reload. The Isoyama + Frontline preset also checks projected batches against both specialist stat thresholds.
 
 #### Happy-jump reminder
 The recommended stat gets a regular-training reminder at 400,000 base points by default. Choose 800,000 for eDVD jumps with the 10-star Adult Novelties perk, or turn the reminder off. These are approximate community guidelines. Your browser remembers the setting.
+
+#### Automatic quantity
+Choose a build to fill its recommended stat before clicking Train. The basic batch uses build targets and current shares over up to ten trains, bounded by the field maximum. If the gym exposes no maximum, it suggests one train. The optional energy planner takes precedence when enabled. Turn off auto-fill to use the Set button manually.
 
 #### Guided training
 The panel highlights the available stat furthest below its target in percentage points. The training lock starts enabled and blocks the other stat buttons. Uncheck **Lock other Train buttons** to train freely. Your choice is saved in this browser.
