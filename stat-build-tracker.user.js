@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.10
+// @version      0.0.11
 // @description  Display current stats and target percentages based on build selection in Torn, with custom builds, storage, and conditional highlighting.
 // @author       kernel_panic [3572165]
 // @match        https://www.torn.com/gym.php*
@@ -331,6 +331,17 @@ GM_addStyle(`
   }
 
   let reviewedPlan = null;
+  let preparedTrain = null;
+
+  function resetTrainButton() {
+    preparedTrain = null;
+    const control = id("buildPlanTraining");
+    if (control) {
+      control.textContent = "Plan training";
+      id("buildFillStatus").textContent = "";
+    }
+  }
+
 
   function trainButtonStat(button) {
     const label = (button.getAttribute("aria-label") || "").trim();
@@ -383,6 +394,9 @@ GM_addStyle(`
       id("buildFillStatus").textContent = "";
     }
     if (reviewedPlan !== signature) reviewedPlan = null;
+    if (preparedTrain && (preparedTrain.signature !== reviewedPlan ||
+        preparedTrain.button !== candidates[0]?.[0] || candidates.length !== 1 ||
+        preparedTrain.field !== field || field.value !== String(batch))) resetTrainButton();
     const ready = reviewedPlan !== null;
     clearTrainingMarks(observedRoot);
     for (const [button, stat] of buttons) {
@@ -425,7 +439,7 @@ GM_addStyle(`
     return null;
   }
 
-  function setTrainAmount(moveFocus = true) {
+  function setTrainAmount() {
     const buttons = [...observedRoot.querySelectorAll('button[data-build-training="next"][data-build-batch]')]
       .filter(button => button.getClientRects().length && !button.matches(":disabled, [aria-disabled='true']"));
     const button = buttons.length === 1 ? buttons[0] : null;
@@ -446,10 +460,12 @@ GM_addStyle(`
       field.dispatchEvent(new Event("input", { bubbles: true }));
       field.dispatchEvent(new Event("change", { bubbles: true }));
     }
-    const label = "Train " + trainButtonStat(button);
+    const stat = trainButtonStat(button);
+    const label = "Train " + stat[0].toUpperCase() + stat.slice(1) + " ×" + quantity;
     if (field.value === String(quantity) && field.isConnected && button.isConnected) {
-      status.textContent = "Set " + quantity + ". Click " + label + " in the gym.";
-      if (moveFocus) button.focus();
+      preparedTrain = { button, field, signature: reviewedPlan };
+      id("buildPlanTraining").textContent = label;
+      status.textContent = "Quantity set. Press " + label + " to train.";
     } else {
       status.textContent = "Check the quantity in Torn before training.";
     }
@@ -457,6 +473,7 @@ GM_addStyle(`
 
   function guardTraining(event) {
     const button = event.type === "submit" ? event.submitter : event.target.closest?.("button");
+    if (button === preparedTrain?.button && preparedTrain) resetTrainButton();
     if (button?.dataset.buildBatch && observedRoot?.contains(button) && id("spreadEnabled").checked) {
       id("spreadStat").value = trainButtonStat(button);
       const field = quantityField(button);
@@ -499,6 +516,7 @@ GM_addStyle(`
     const stats = observedRoot && readGymStats(observedRoot);
     if (!stats) {
       reviewedPlan = null;
+      resetTrainButton();
       clearTrainingMarks(observedRoot);
       latestStats = null;
       const panel = document.getElementById("statsContainer");
@@ -517,6 +535,7 @@ GM_addStyle(`
     gymObserver.disconnect();
     clearTrainingMarks(observedRoot);
     reviewedPlan = null;
+    resetTrainButton();
     observedRoot = root;
     if (root) gymObserver.observe(root, {
       childList: true, subtree: true, characterData: true,
@@ -624,8 +643,15 @@ GM_addStyle(`
     const redraw = () => {
       if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value]);
     };
-    id("buildPlanTraining").addEventListener("click", () => {
+    id("buildPlanTraining").addEventListener("click", event => {
+      if (!event.isTrusted) return;
+      const previous = preparedTrain;
       refreshStats();
+      if (previous && preparedTrain === previous && latestStats && reviewedPlan === previous.signature) {
+        resetTrainButton();
+        previous.button.click();
+        return;
+      }
       if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value], true);
       if (latestStats && reviewedPlan) setTrainAmount();
     });
