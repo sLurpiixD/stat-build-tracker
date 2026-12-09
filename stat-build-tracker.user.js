@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.9
+// @version      0.0.10
 // @description  Display current stats and target percentages based on build selection in Torn, with custom builds, storage, and conditional highlighting.
 // @author       kernel_panic [3572165]
 // @match        https://www.torn.com/gym.php*
@@ -332,11 +332,25 @@ GM_addStyle(`
 
   let reviewedPlan = null;
 
+  function trainButtonStat(button) {
+    const label = (button.getAttribute("aria-label") || "").trim();
+    const named = label.match(/^train\s+(strength|defen[cs]e|speed|dexterity)$/i);
+    if (named) return named[1].toLowerCase().replace("defence", "defense");
+    if (!/^train$/i.test(button.textContent.trim()) && !/^train$/i.test(label)) return null;
+    for (let card = button.parentElement; card && card !== observedRoot; card = card.parentElement) {
+      const words = [card.className, card.getAttribute("data-stat"), card.textContent].join(" ")
+        .toLowerCase().replace(/defence/g, "defense");
+      const found = statNames.filter(stat => new RegExp("(^|[^a-z])" + stat + "(?![a-z])").test(words));
+      if (found.length) return found.length === 1 ? found[0] : null;
+    }
+    return null;
+  }
+
   function updateTrainingGuide(stats, build, review = false) {
     const buttons = new Map();
-    for (const button of observedRoot.querySelectorAll("button[aria-label]")) {
-      const match = button.getAttribute("aria-label").trim().match(/^train\s+(strength|defen[cs]e|speed|dexterity)$/i);
-      if (match) buttons.set(button, match[1].toLowerCase().replace("defence", "defense"));
+    for (const button of observedRoot.querySelectorAll("button")) {
+      const stat = trainButtonStat(button);
+      if (stat) buttons.set(button, stat);
     }
 
     const available = new Set();
@@ -378,9 +392,6 @@ GM_addStyle(`
       }
       else if (ready && lockEnabled && next) button.dataset.buildTraining = "locked";
     }
-    const fill = id("buildFillAmount");
-    fill.hidden = !ready;
-    fill.textContent = ready ? "Set " + next + " ×" + batch : "Set amount";
     if (!ready && !review) id("buildFillStatus").textContent = "";
     const tip = id("happyJumpTip");
     tip.textContent = happyJumpTip(next, stats.values, id("jumpGuideline").value);
@@ -393,14 +404,14 @@ GM_addStyle(`
       const name = next[0].toUpperCase() + next.slice(1);
       status.textContent = "Train " + name + " ×" + batch + " · " + stats[next + "Percentage"] + "% now / " + build[next] + "% target";
     } else {
-      status.textContent = "Waiting for an available Train button with a positive build target.";
+      status.textContent = "No enabled Train button was found for a stat in your build. Check which stats your current gym offers and your available energy.";
     }
   }
 
   function quantityField(button) {
     for (let group = button.parentElement; group && group !== observedRoot; group = group.parentElement) {
-      const trainButtons = [...group.querySelectorAll("button[aria-label]")].filter(item =>
-        item.getClientRects().length && /^train\s+(strength|defen[cs]e|speed|dexterity)$/i.test(item.getAttribute("aria-label").trim()));
+      const trainButtons = [...group.querySelectorAll("button")].filter(item =>
+        item.getClientRects().length && trainButtonStat(item));
       if (trainButtons.length !== 1 || trainButtons[0] !== button) return null;
       const fields = [...group.querySelectorAll('input[type="number"], input[type="text"], input[type="tel"], input:not([type])')]
         .filter(field => !field.readOnly && !field.matches(":disabled") && field.getClientRects().length);
@@ -435,7 +446,7 @@ GM_addStyle(`
       field.dispatchEvent(new Event("input", { bubbles: true }));
       field.dispatchEvent(new Event("change", { bubbles: true }));
     }
-    const label = button.getAttribute("aria-label");
+    const label = "Train " + trainButtonStat(button);
     if (field.value === String(quantity) && field.isConnected && button.isConnected) {
       status.textContent = "Set " + quantity + ". Click " + label + " in the gym.";
       if (moveFocus) button.focus();
@@ -447,7 +458,7 @@ GM_addStyle(`
   function guardTraining(event) {
     const button = event.type === "submit" ? event.submitter : event.target.closest?.("button");
     if (button?.dataset.buildBatch && observedRoot?.contains(button) && id("spreadEnabled").checked) {
-      id("spreadStat").value = button.getAttribute("aria-label").trim().split(/\s+/).pop().toLowerCase().replace("defence", "defense");
+      id("spreadStat").value = trainButtonStat(button);
       const field = quantityField(button);
       id("spreadQty").value = field ? field.value : button.dataset.buildBatch;
     }
@@ -562,7 +573,6 @@ GM_addStyle(`
             </div>
             <button type="button" class="form-button" id="buildPlanTraining">Plan training</button>
             <p id="buildTrainingStatus"></p>
-            <button type="button" id="buildFillAmount" hidden></button>
             <span id="buildFillStatus" role="status"></span>
             <p id="happyJumpTip" hidden></p>
             <label>Happy-jump reminder <select id="jumpGuideline"><option value="standard">Standard · 400k per stat</option><option value="dvd">10★ Adult Novelties + eDVD · 800k per stat</option><option value="off">Off</option></select></label>
@@ -617,10 +627,7 @@ GM_addStyle(`
     id("buildPlanTraining").addEventListener("click", () => {
       refreshStats();
       if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value], true);
-    });
-    id("buildFillAmount").addEventListener("click", () => {
-      refreshStats();
-      if (reviewedPlan) setTrainAmount();
+      if (latestStats && reviewedPlan) setTrainAmount();
     });
     const guideline = id("jumpGuideline");
     guideline.value = localStorage.getItem("tornHappyJumpGuideline") || "standard";
