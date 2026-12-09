@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.8
+// @version      0.0.9
 // @description  Display current stats and target percentages based on build selection in Torn, with custom builds, storage, and conditional highlighting.
 // @author       kernel_panic [3572165]
 // @match        https://www.torn.com/gym.php*
@@ -330,9 +330,9 @@ GM_addStyle(`
     return totalWeight ? Math.max(1, Math.round(slots * weight(next) / totalWeight)) : 1;
   }
 
-  let lastAutoFill;
+  let reviewedPlan = null;
 
-  function updateTrainingGuide(stats, build) {
+  function updateTrainingGuide(stats, build, review = false) {
     const buttons = new Map();
     for (const button of observedRoot.querySelectorAll("button[aria-label]")) {
       const match = button.getAttribute("aria-label").trim().match(/^train\s+(strength|defen[cs]e|speed|dexterity)$/i);
@@ -363,47 +363,35 @@ GM_addStyle(`
       stat === next && button.getClientRects().length && !button.matches(":disabled, [aria-disabled='true']"));
     const field = candidates.length === 1 ? quantityField(candidates[0][0]) : null;
     const batch = plan ? plan.batch : next && buildBatch(next, build, stats.shares, available, field?.max?.trim() ? Number(field.max) : NaN);
-    const auto = id("buildAutoFill").checked;
+    const signature = JSON.stringify([id("buildSelector").value, !!plan, next, batch, stats.values]);
+    if (review) {
+      reviewedPlan = next && batch ? signature : null;
+      id("buildFillStatus").textContent = "";
+    }
+    if (reviewedPlan !== signature) reviewedPlan = null;
+    const ready = reviewedPlan !== null;
     clearTrainingMarks(observedRoot);
     for (const [button, stat] of buttons) {
-      if (stat === next) {
+      if (ready && stat === next) {
         button.dataset.buildTraining = "next";
         if (batch) button.dataset.buildBatch = batch;
       }
-      else if (lockEnabled && next) button.dataset.buildTraining = "locked";
+      else if (ready && lockEnabled && next) button.dataset.buildTraining = "locked";
     }
     const fill = id("buildFillAmount");
-    const caption = batch ? "Set " + next + " ×" + batch : "";
-    if (!auto || !batch || fill.textContent !== caption) id("buildFillStatus").textContent = "";
-    fill.textContent = caption;
-    fill.hidden = !caption || (auto && !!field && !(lastAutoFill?.field === field && field.value !== String(batch)));
-    const key = [id("buildSelector").value, next, batch, stats.total, ...statNames.map(k => stats.values[k])].join("|");
-    if (auto && batch && (lastAutoFill?.key !== key || lastAutoFill.field !== field)) {
-      lastAutoFill = { key, field };
-      setTrainAmount(false);
-      // React can restore its old counter during the render following an input event.
-      const attempt = lastAutoFill;
-      requestAnimationFrame(() => {
-        if (attempt !== lastAutoFill || !field?.isConnected || field.value === String(batch)) return;
-        setTrainAmount(false);
-        requestAnimationFrame(() => {
-          if (lastAutoFill === attempt && field.isConnected && field.value !== String(batch)) {
-            fill.hidden = false;
-            id("buildFillStatus").textContent = "Torn reset the counter. Use Set to retry or enter the suggested amount.";
-          }
-        });
-      });
-    } else if (!auto || !batch) {
-      lastAutoFill = null;
-    }
+    fill.hidden = !ready;
+    fill.textContent = ready ? "Set " + next + " ×" + batch : "Set amount";
+    if (!ready && !review) id("buildFillStatus").textContent = "";
     const tip = id("happyJumpTip");
     tip.textContent = happyJumpTip(next, stats.values, id("jumpGuideline").value);
     tip.hidden = !tip.textContent;
     const status = document.getElementById("buildTrainingStatus");
-    if (plan) status.textContent = plan.message;
+    if (!ready && !review) status.textContent = "Click Plan training to check your selected build.";
+    else if (plan) status.textContent = plan.message;
+    else if (next && !batch) status.textContent = "No whole train is available.";
     else if (next) {
       const name = next[0].toUpperCase() + next.slice(1);
-      status.textContent = "Train " + name + " next · " + stats[next + "Percentage"] + "% now / " + build[next] + "% target";
+      status.textContent = "Train " + name + " ×" + batch + " · " + stats[next + "Percentage"] + "% now / " + build[next] + "% target";
     } else {
       status.textContent = "Waiting for an available Train button with a positive build target.";
     }
@@ -499,7 +487,7 @@ GM_addStyle(`
   function refreshStats() {
     const stats = observedRoot && readGymStats(observedRoot);
     if (!stats) {
-      lastAutoFill = null;
+      reviewedPlan = null;
       clearTrainingMarks(observedRoot);
       latestStats = null;
       const panel = document.getElementById("statsContainer");
@@ -517,6 +505,7 @@ GM_addStyle(`
     if (root === observedRoot) return;
     gymObserver.disconnect();
     clearTrainingMarks(observedRoot);
+    reviewedPlan = null;
     observedRoot = root;
     if (root) gymObserver.observe(root, {
       childList: true, subtree: true, characterData: true,
@@ -571,7 +560,7 @@ GM_addStyle(`
             <div class="build-dropdown">
                 <select id="buildSelector"></select>
             </div>
-            <label><input type="checkbox" id="buildAutoFill"> Auto-fill quantity for selected build (v0.0.8)</label>
+            <button type="button" class="form-button" id="buildPlanTraining">Plan training</button>
             <p id="buildTrainingStatus"></p>
             <button type="button" id="buildFillAmount" hidden></button>
             <span id="buildFillStatus" role="status"></span>
@@ -625,13 +614,14 @@ GM_addStyle(`
     const redraw = () => {
       if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value]);
     };
-    const autoFill = id("buildAutoFill");
-    autoFill.checked = localStorage.getItem("tornBuildAutoFill") !== "off";
-    autoFill.addEventListener("change", () => {
-      localStorage.setItem("tornBuildAutoFill", autoFill.checked ? "on" : "off");
-      redraw();
+    id("buildPlanTraining").addEventListener("click", () => {
+      refreshStats();
+      if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value], true);
     });
-    id("buildFillAmount").addEventListener("click", () => setTrainAmount());
+    id("buildFillAmount").addEventListener("click", () => {
+      refreshStats();
+      if (reviewedPlan) setTrainAmount();
+    });
     const guideline = id("jumpGuideline");
     guideline.value = localStorage.getItem("tornHappyJumpGuideline") || "standard";
     guideline.addEventListener("change", () => {
