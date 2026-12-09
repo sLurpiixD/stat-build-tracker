@@ -7,7 +7,7 @@ This UI is designed to help keep track of real-time battle stats and target perc
 - [TamperMonkey](https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo?hl=en-US)
 
 ### Latest version
-[Install v0.0.10 for Tampermonkey](https://raw.githubusercontent.com/sLurpiixD/stat-build-tracker/main/stat-build-tracker.user.js)
+[Install v0.0.11 for Tampermonkey](https://raw.githubusercontent.com/sLurpiixD/stat-build-tracker/main/stat-build-tracker.user.js)
 
 ### Screenshots
 
@@ -22,13 +22,13 @@ This UI is designed to help keep track of real-time battle stats and target perc
 ### Features
 
 #### Session energy planner
-Open the optional planner to split a 100E, 150E or 400E budget. Enter your available energy, current gym cost and estimated points gained per single train for each available target stat. The highest-gain stat gets priority, and build shortfalls guide the batch order. Click **Plan training** to fill the recommended quantity, click Torn’s **Train** button, then record the actual successful batch. Session counters reset on page reload. The Isoyama + Frontline preset also checks projected batches against both specialist stat thresholds.
+Open the optional planner to split a 100E, 150E or 400E budget. Enter your available energy, current gym cost and estimated points gained per single train for each available target stat. The highest-gain stat gets priority, and build shortfalls guide the batch order. Click **Plan training** to fill the recommended quantity, press the same button again to train, then record the actual successful batch. Session counters reset on page reload. The Isoyama + Frontline preset also checks projected batches against both specialist stat thresholds.
 
 #### Happy-jump reminder
 The recommended stat gets a regular-training reminder at 400,000 base points by default. Choose 800,000 for eDVD jumps with the 10-star Adult Novelties perk, or turn the reminder off. These are approximate community guidelines. Your browser remembers the setting.
 
 #### Plan training
-Choose a build and click **Plan training**. The tracker picks the stat, fills its gym quantity and focuses Torn’s **Train** button. Click **Train** to spend the energy. Basic batches use a ten-train window, capped by the field maximum when available. Enable the session planner to use your energy budget and gain estimates.
+Choose a build and click **Plan training**. The tracker picks the stat, fills its gym quantity and relabels the same button with the stat and count. Press it again to train that batch. If the recommendation or quantity changed, the click prepares the current batch for your review. Basic batches use a ten-train window, capped by the field maximum when available. Enable the session planner to use your energy budget and gain estimates.
 
 #### Guided training
 The panel highlights the available stat furthest below its target in percentage points. The training lock starts enabled and blocks the other stat buttons. Uncheck **Lock other Train buttons** to train freely. Your choice is saved in this browser.
