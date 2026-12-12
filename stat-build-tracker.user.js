@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.12
+// @version      0.0.13
 // @description  Display current stats and target percentages based on build selection in Torn, with custom builds, storage, and conditional highlighting.
 // @author       kernel_panic [3572165]
 // @match        https://www.torn.com/gym.php*
@@ -9,6 +9,11 @@
 // @downloadURL  https://raw.githubusercontent.com/sLurpiixD/stat-build-tracker/main/stat-build-tracker.user.js
 // @icon         https://www.torn.com/favicon.ico
 // @grant        GM_addStyle
+// @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_deleteValue
+// @connect      api.torn.com
 // ==/UserScript==
  
 GM_addStyle(`
@@ -304,6 +309,67 @@ GM_addStyle(`
   let completed = freshSession();
   let spent = 0;
 
+  const keyName = "trackerEnergyKey";
+  let apiKey = GM_getValue(keyName, "");
+  let snapshot = null;
+  let reading = false;
+  let requestId = 0;
+  let apiError = "";
+  const freshEnergy = () => snapshot && performance.now() - snapshot.at < 15000 ? snapshot.energy : null;
+
+  function invalidateEnergy() {
+    snapshot = null;
+    reading = false;
+    requestId++;
+    resetTrainButton();
+  }
+
+  function requestEnergy(prepare) {
+    if (!apiKey || reading || pending || !focused()) return;
+    invalidateEnergy();
+    reading = true;
+    apiError = "";
+    const token = requestId;
+    const root = observedRoot;
+    const started = performance.now();
+    refreshStats();
+    function finish(response) {
+      if (token !== requestId || !reading) return;
+      reading = false;
+      if (!focused() || root !== observedRoot || !root?.isConnected || pending) return;
+      let data;
+      try { data = JSON.parse(response?.responseText); } catch { /* timeout or invalid JSON */ }
+      const value = data?.bars?.energy?.current;
+      if (response?.status !== 200 || !Number.isSafeInteger(value) || value < 0 || performance.now() - started >= 15000) {
+        apiError = data?.error ? "Torn rejected the request. Check your key and API limits." :
+          "Energy check failed. Retry Plan training or disconnect the key.";
+        refreshStats();
+        return;
+      }
+      snapshot = { energy: value, at: started };
+      refreshStats();
+      if (prepare && latestStats && !pending) {
+        lastAction = performance.now();
+        prepareBatch();
+      }
+      setTimeout(() => {
+        if (token === requestId && freshEnergy() == null && focused()) refreshStats();
+      }, Math.max(1, 15010 - (performance.now() - started)));
+    }
+    try {
+      GM_xmlhttpRequest({
+        method: "GET", anonymous: true, redirect: "error", timeout: 10000,
+        url: "https://api.torn.com/v2/user/bars?comment=StatBuildTracker&timestamp=" + Math.floor(Date.now()/1000),
+        headers: { Authorization: "ApiKey " + apiKey },
+        onload: finish, onerror: () => finish(), ontimeout: () => finish(), onabort: () => finish()
+      });
+    } catch { finish(); }
+  }
+
+  function prepareBatch() {
+    updateTrainingGuide(latestStats, loadBuilds()[id("buildSelector").value], true);
+    if (reviewedPlan) setTrainAmount();
+  }
   const sessionKey = "tornGymSession12";
   const settings = ["spreadEnabled", "spreadBudget", "spreadEnergy", "spreadCost", "spreadStrategy",
     "protectGyms", ...statNames.map(k => "spreadGain-" + k)];
@@ -315,7 +381,7 @@ GM_addStyle(`
   let lastAction = -Infinity;
   const focused = () => !document.hidden && document.hasFocus();
   const unit = n => Number.isSafeInteger(n) && n > 0;
-  const readSettings = () => settings.map(key => id(key).type === "checkbox" ? id(key).checked : id(key).value);
+  const readSettings = () => settings.map(key => key === "spreadEnergy" && apiKey ? "" : id(key).type === "checkbox" ? id(key).checked : id(key).value);
 
   function saveSession() {
     try {
@@ -369,7 +435,7 @@ GM_addStyle(`
         completed[p.stat] += p.batch;
         spent += p.batch * p.cost;
       }
-      if (p.cost && p.energy != null)
+      if (!apiKey && p.cost && p.energy != null)
         id("spreadEnergy").value = Math.max(0, p.energy - p.batch * p.cost);
     }
     id("spreadNotice").textContent = success ? "Recorded " + p.stat + " ×" + p.batch + "." : "Attempt dismissed. Check your energy before planning.";
@@ -393,6 +459,7 @@ GM_addStyle(`
   }
 
   function beginAttempt(plan) {
+    invalidateEnergy();
     const { stat, batch, cost, energy, live, gym, spread } = plan;
     pending = { stat, batch, cost, energy, live, gym, spread,
       before: { ...latestStats.values }, time: Date.now() };
@@ -470,7 +537,19 @@ GM_addStyle(`
     const remaining = Number(id("spreadBudget").value) - spent;
     const cost = ctx.cost || id("spreadCost").valueAsNumber || null;
     const inputE = id("spreadEnergy").valueAsNumber;
-    const energy = ctx.energy ?? (Number.isSafeInteger(inputE) ? inputE : null);
+    const energy = apiKey ? freshEnergy() : ctx.energy ?? (Number.isSafeInteger(inputE) ? inputE : null);
+    const waiting = apiKey && energy == null;
+    const energyLabel = apiKey ? (reading ? "Checking Torn API…" : apiError ||
+      (waiting ? "Torn API connected. Press Plan training to check E." : energy + " E · Torn API"))
+      : energy == null ? "Energy unavailable · Connect Torn API or enter E" :
+        energy + (ctx.energy == null ? " E · manual" : " E · gym page");
+    id("energySource").textContent = energyLabel;
+    id("energyConnect").textContent = apiKey ? "Change API key" : "Connect Torn API";
+    id("energyDisconnect").hidden = !apiKey;
+    id("energyConnect").disabled = !!pending || reading;
+    id("energyDisconnect").disabled = !!pending;
+    id("spreadEnergy").disabled = !!apiKey;
+    if (apiKey) id("spreadEnergy").value = energy ?? "";
     const priced = unit(cost) && energy != null && energy >= 0;
     const slots = priced ? Math.floor(Math.min(spread ? remaining : 10 * cost, energy) / cost) : 10;
     const limits = {}, fields = {};
@@ -491,15 +570,17 @@ GM_addStyle(`
       (build.strength === 30 && build.defense === 38 && build.speed === 27 && build.dexterity === 5);
     const protect = forcedProtection || id("protectGyms").checked;
     id("protectGyms").disabled = forcedProtection;
-    const plan = (!priced && (spread || missingEnergy || energy === 0 ||
+    const plan = waiting ? { message: "" } : energy === 0 ? { message: "No energy available." } :
+      apiKey && !unit(cost) ? { message: "Set E per train in Training settings for this gym." } :
+      (!priced && (spread || missingEnergy || energy === 0 ||
       (cost != null && !unit(cost)) || (energy != null && energy < 0))) ? { message: "Check available E and cost per train in Training settings." } :
       planTraining({ values: stats.values, build, limits, gains, slots, strategy, protect, done: completed });
     const next = plan.stat, batch = plan.batch;
     const field = fields[next], button = groups[next]?.[0];
-    const signature = JSON.stringify([id("buildSelector").value, build, readSettings(), ctx, limits, spent,
+    const signature = JSON.stringify([id("buildSelector").value, build, readSettings(), ctx, energy, limits, spent,
       stats.values, next, batch, field?.max, field?.min, field?.step]);
     recommendation = next && !pending ? { stat: next, batch, signature, button, field,
-      spread, cost, energy, live: ctx.energy, gym: ctx.gym } : null;
+      spread, cost, energy, live: apiKey ? null : ctx.energy, gym: ctx.gym } : null;
     if (preparedTrain && (!recommendation || preparedTrain.signature !== signature ||
         preparedTrain.button !== button || preparedTrain.field !== field || field.value !== String(batch) ||
         field.validity?.valid === false)) resetTrainButton();
@@ -519,9 +600,9 @@ GM_addStyle(`
       (plan.counts ? "Estimated split · " + Object.entries(plan.counts).filter(([,n]) => n)
         .map(([k,n]) => k + " ×" + n + " (" + n * cost + " E)").join(" · ") : "") : "";
     id("spreadContext").textContent = (ctx.gym || "Verify active gym") + " · " +
-      (ctx.energy == null ? "Manual energy" : ctx.energy + " E live") + " · " +
+      energyLabel + " · " +
       (ctx.cost ? ctx.cost + " E/train live" : "Manual cost");
-    id("buildPlanTraining").disabled = !!pending;
+    id("buildPlanTraining").disabled = !!pending || reading;
     id("spreadResolve").hidden = !pending?.manual;
     id("spreadReset").disabled = !!pending;
     id("spreadInputs").disabled = !!pending;
@@ -529,6 +610,8 @@ GM_addStyle(`
     if (pending) {
       status.textContent = (pending.manual ? "Check Torn's result for " : "Waiting for ") +
         pending.stat + " ×" + pending.batch + ".";
+    } else if (waiting) {
+      status.textContent = "";
     } else if (!next) {
       status.textContent = plan.message + (guided && lockEnabled ? " Turn off the lock to train manually." : "");
       if (review) id("spreadPanel").open = true;
@@ -729,6 +812,9 @@ GM_addStyle(`
             <p id="happyJumpTip" hidden></p>
             <label>Happy-jump reminder <select id="jumpGuideline"><option value="standard">Standard · 400k per stat</option><option value="dvd">10★ Adult Novelties + eDVD · 800k per stat</option><option value="off">Off</option></select></label>
             <label><input type="checkbox" id="buildTrainingLock"> Lock other Train buttons</label>
+            <p id="energySource" role="status"></p>
+            <button type="button" id="energyConnect">Connect Torn API</button>
+            <button type="button" id="energyDisconnect" hidden>Disconnect API</button>
             <p id="spreadNotice" role="status"></p>
             <div id="spreadResolve" hidden>
               <button type="button" id="spreadRecord">Confirmed successful</button>
@@ -786,11 +872,39 @@ GM_addStyle(`
       if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value]);
     };
     restoreSession();
+    id("energyConnect").addEventListener("click", event => {
+      if (!event.isTrusted || pending || reading) return;
+      const key = window.prompt("Enter a Torn Minimal Access key for your energy bar. Stored in Tampermonkey and sent only to api.torn.com. Cancel to leave unchanged.");
+      if (!key?.trim()) return;
+      if (!/^[a-zA-Z0-9]{16}$/.test(key.trim())) {
+        id("spreadNotice").textContent = "Expected a 16-character Torn API key.";
+        return;
+      }
+      invalidateEnergy();
+      apiKey = key.trim();
+      GM_setValue(keyName, apiKey);
+      refreshStats();
+      requestEnergy(false);
+    });
+    id("energyDisconnect").addEventListener("click", event => {
+      if (!event.isTrusted || pending) return;
+      invalidateEnergy();
+      GM_deleteValue(keyName);
+      apiKey = "";
+      id("spreadEnergy").value = "";
+      apiError = "";
+      refreshStats();
+    });
     id("buildPlanTraining").addEventListener("click", event => {
       if (!event.isTrusted || !focused() || pending || event.detail > 1) return;
       const now = performance.now();
       if (now - lastAction < 650) return;
       lastAction = now;
+      if (reading) return;
+      if (apiKey && (!preparedTrain || freshEnergy() == null)) {
+        requestEnergy(true);
+        return;
+      }
       const previous = preparedTrain;
       refreshStats();
       if (!latestStats || pending) return;
@@ -801,8 +915,8 @@ GM_addStyle(`
         finally { forwarding = null; refreshStats(); }
         return;
       }
-      updateTrainingGuide(latestStats, loadBuilds()[buildSelector.value], true);
-      if (reviewedPlan) setTrainAmount();
+      if (apiKey) requestEnergy(true);
+      else prepareBatch();
     });
     id("buildPlanTraining").addEventListener("keydown", e => {
       if (e.repeat) e.preventDefault();
@@ -964,14 +1078,14 @@ GM_addStyle(`
  
   function resume() {
     if (!focused()) {
-      resetTrainButton();
+      invalidateEnergy();
       return;
     }
     bindGym();
     refreshStats();
   }
   window.addEventListener("focus", resume);
-  window.addEventListener("blur", () => resetTrainButton());
+  window.addEventListener("blur", () => invalidateEnergy());
   document.addEventListener("visibilitychange", resume);
   document.addEventListener("input", event => {
     if (focused() && event.isTrusted && observedRoot?.contains(event.target)) refreshStats();

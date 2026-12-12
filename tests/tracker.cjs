@@ -62,7 +62,7 @@ class Element {
   replaceChildren() {}
   querySelector() { return null; }
 }
-function browser(gymId="apollo") {
+function browser(gymId="apollo", extras={}) {
   const ids = {}, root = ids.gymroot = new Element();
   const doc = new Element();
   doc.getElementById = k => ids[k];
@@ -100,7 +100,7 @@ function browser(gymId="apollo") {
     buttons.filter(b=>q.includes("next")?b.dataset.buildTraining==="next":b.dataset.buildTraining);
   const env = {document:doc,window:new Element(),HTMLInputElement:Element,Option:Element,Event:Element,
     MutationObserver:class { observe(){} disconnect(){} },GM_addStyle(){},localStorage:storage,
-    sessionStorage:storage,performance:{now:()=>time},setTimeout(){},clearTimeout(){}};
+    sessionStorage:storage,performance:{now:()=>time},setTimeout(){},clearTimeout(){}, GM_getValue:()=>"", ...extras};
   new Function(...Object.keys(env), source)(...Object.values(env));
   const press = (dt=800, isTrusted=true) => {
     time+=dt;
@@ -163,3 +163,39 @@ check(manual.ids.spreadSplit.textContent.startsWith("70 E"),"manual confirmation
 manual.ids.spreadReset.listeners.click();
 check(manual.ids.spreadSplit.textContent.startsWith("100 E"),"new budget");
 console.log("Training workflow checks passed");
+
+store.clear();
+let request, calls=0;
+const fakeKey="TESTONLY00000000";
+const api=browser("apollo", {
+  GM_getValue:()=>fakeKey, GM_xmlhttpRequest:r=>{request=r; calls++;},
+  GM_deleteValue(){}, GM_setValue(){}
+});
+const answer = current => request.onload({status:200,responseText:JSON.stringify({bars:{energy:{current}}})});
+const prior=submissions;
+api.energy["data-energy-current"]="";
+api.press();
+api.press();
+check(calls===1 && request.url.startsWith("https://api.torn.com/v2/user/bars?") &&
+  !request.url.includes(fakeKey) && request.headers.Authorization==="ApiKey "+fakeKey,"API scope");
+answer(0);
+check(api.ids.energySource.textContent.startsWith("0 E") && !api.ids.buildPlanTraining.disabled,"zero energy");
+api.press();
+request.onerror();
+check(api.ids.energySource.textContent.includes("failed"),"API error");
+api.press();
+answer(10);
+check(api.fields[3].value==="1" && api.ids.buildPlanTraining.textContent.includes("Dexterity") && api.ids.energySource.textContent.includes("10 E"),"API budget");
+api.press(16000);
+check(submissions===prior && calls===4,"expired snapshot needs refresh");
+answer(20);
+api.press();
+check(submissions===prior+1 && calls===4,"two presses, one request");
+api.items[3].textContent="dexterity 5010";
+api.refresh();
+check(!api.ids.buildPlanTraining.disabled,"API snapshot never used to confirm spending");
+api.press();
+api.ids.energyDisconnect.listeners.click({isTrusted:true});
+answer(80);
+check(!api.ids.energySource.textContent.includes("80 E") && !JSON.stringify([...store]).includes(fakeKey),"discard old response and isolate key");
+console.log("API fixture checks passed");
