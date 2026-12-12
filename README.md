@@ -7,7 +7,7 @@ This UI is designed to help keep track of real-time battle stats and target perc
 - [TamperMonkey](https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo?hl=en-US)
 
 ### Latest version
-[Install v0.0.11 for Tampermonkey](https://raw.githubusercontent.com/sLurpiixD/stat-build-tracker/main/stat-build-tracker.user.js)
+[Install v0.0.12 for Tampermonkey](https://raw.githubusercontent.com/sLurpiixD/stat-build-tracker/main/stat-build-tracker.user.js)
 
 ### Screenshots
 
@@ -21,17 +21,30 @@ This UI is designed to help keep track of real-time battle stats and target perc
 
 ### Features
 
+#### Plan and train
+
+Choose a build and press **Plan training** to fill a quantity. Review the stat and amount, then press the same button again to submit that batch. Rapid double-clicks are ignored. Changed stats, settings, limits or gym details require a fresh review. Leaving the tab cancels the prepared click. There is no automatic next train.
+
+Open **Training settings & session energy** to check the gym, energy and cost. The script uses visible live values where recognized. Enter missing values manually and verify them after switching gyms. Basic mode plans up to ten trains and can use the quantity field maximum when energy or cost is missing.
+
+The **30/38/27/5** build always protects the Isoyama and Frontline ratios you already meet. Other builds can opt in. Enter estimated points per train for each available target stat when prompted. The planner uses unrounded stats, limits batches and tries other eligible stats. Actual gains vary, so check estimates near a cutoff. Protection does not unlock gyms or enforce progression prerequisites.
+
 #### Session energy planner
-Open the optional planner to split a 100E, 150E or 400E budget. Enter your available energy, current gym cost and estimated points gained per single train for each available target stat. The highest-gain stat gets priority, and build shortfalls guide the batch order. Click **Plan training** to fill the recommended quantity, press the same button again to train, then record the actual successful batch. Session counters reset on page reload. The Isoyama + Frontline preset also checks projected batches against both specialist stat thresholds.
+
+Enable **Use session budget** for 100E, 150E or 400E. Choose a strategy.
+
+- **Balanced** uses your build and shortfalls with a modest preference for higher gains.
+- **Build Priority** uses build weights and shortfalls alone for allocation.
+- **Gain Priority** favors the highest estimated gain while spreading trains where possible.
+
+The split is an estimate. Review each new batch after stats change. A gain in the selected stat confirms a submitted batch. When live energy and cost are available, the energy drop must also match. If confirmation is ambiguous or the page reloads mid-attempt, check Torn's result before choosing **Confirmed successful** or **Did not train**. Only guided batches count toward the session. Use **New session** to reset usage.
 
 #### Happy-jump reminder
 The recommended stat gets a regular-training reminder at 400,000 base points by default. Choose 800,000 for eDVD jumps with the 10-star Adult Novelties perk, or turn the reminder off. These are approximate community guidelines. Your browser remembers the setting.
 
-#### Plan training
-Choose a build and click **Plan training**. The tracker picks the stat, fills its gym quantity and relabels the same button with the stat and count. Press it again to train that batch. If the recommendation or quantity changed, the click prepares the current batch for your review. Basic batches use a ten-train window, capped by the field maximum when available. Enable the session planner to use your energy budget and gain estimates.
-
 #### Guided training
-The panel highlights the available stat furthest below its target in percentage points. The training lock starts enabled and blocks the other stat buttons. Uncheck **Lock other Train buttons** to train freely. Your choice is saved in this browser.
+
+The training lock starts enabled after planning and stays active across stat updates. It blocks other stat buttons and mismatched quantities. Turn it off to train manually. While awaiting a result, the tracker blocks additional recognized training actions.
 
 #### Stats display
 - Provides current stats right on the gym page.
@@ -41,7 +54,11 @@ The panel highlights the available stat furthest below its target in percentage 
 - Allows you to create your own custom stat builds to track against.
  
 #### Storage
-The only data that is stored (via local storage) is your current build selection as well as your custom builds.
+Local storage remembers build choices, custom builds, the lock and reminder preference. Session storage keeps planner inputs, confirmed usage and unresolved attempts across reloads in this tab. Prepared clicks are never restored.
+
+#### Tests
+
+Run `node tests/tracker.cjs` for planner checks and simulated gym interactions. No dependencies or game account are required.
  
 #### Support
 Only tested on Chrome, Edge, and Brave thus far (desktop variants) on a 4k monitor.
@@ -49,4 +66,4 @@ For Edge users, make sure that you have [enabled Developer Mode](https://www.tam
  
 
 ### Bugs:
-None reported, but feel free to submit any you observe [here](https://github.com/kernel-panic-torn/stat-build-tracker/issues).
+Report issues [here](https://github.com/sLurpiixD/stat-build-tracker/issues).

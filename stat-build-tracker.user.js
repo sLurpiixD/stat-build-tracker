@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.11
+// @version      0.0.12
 // @description  Display current stats and target percentages based on build selection in Torn, with custom builds, storage, and conditional highlighting.
 // @author       kernel_panic [3572165]
 // @match        https://www.torn.com/gym.php*
@@ -149,7 +149,7 @@ GM_addStyle(`
       overflow-x: hidden;
       width: 100%;
   }
-  select {
+  .torn-stats-container select {
       max-height: 200px;
       overflow-y: auto;
   }
@@ -173,9 +173,7 @@ GM_addStyle(`
       width: 100%;
   }
  
-  body {
-      overflow-x: hidden;
-  }
+  #spreadResolve[hidden] { display: none; }
 `);
  
 (function () {
@@ -188,12 +186,6 @@ GM_addStyle(`
   const defaultBuilds = {
     "Isoyama + Frontline (30/38/27/5)": { strength: 30, defense: 38, speed: 27, dexterity: 5 },
     Balanced: { strength: 25.0, defense: 25.0, speed: 25.0, dexterity: 25.0 },
-    "Hank's Ratio (High Defense/Low Dexterity)": {
-      strength: 27.78,
-      defense: 34.72,
-      speed: 27.78,
-      dexterity: 9.72,
-    },
     "Hank's Ratio (High Defense/Low Dexterity)": {
       strength: 27.78,
       defense: 34.72,
@@ -246,88 +238,179 @@ GM_addStyle(`
     });
   }
 
-  function allocateSession(names, gains, build, shares, done, trains) {
-    const gap = k => build[k] - shares[k];
-    const ranked = [...names].sort((a, b) => gains[b] - gains[a] || gap(b) - gap(a));
-    const counts = Object.fromEntries(ranked.map(k => [k, 0]));
-    const leader = ranked[0];
-    const amount = k => done[k] + counts[k];
-    const weight = k => gains[k] / gains[leader] * Math.max(1, build[k] + gap(k));
-    for (let i = 0; i < trains; i++) {
-      const fresh = ranked.find(k => amount(k) === 0);
-      let pick = fresh || ranked.reduce((a, b) =>
-        weight(b) / (1 + amount(b)) > weight(a) / (1 + amount(a)) ? b : a);
-      if (pick !== leader && amount(pick) + 1 >= amount(leader)) {
-        // Preserve a strict lead when possible, with a 1/1 split for a two-train session.
-        const needLead = !fresh || (i === trains - 1 && ranked.some(k => k !== leader && amount(k) > 0));
-        if (needLead) pick = leader;
+  // Planner: pure functions shared by basic and budgeted training.
+  const iso = v => v.defense >= 1.25 * Math.max(v.strength, v.speed, v.dexterity);
+  const frontline = v => v.strength + v.speed >= 1.25 * (v.defense + v.dexterity);
+
+  function planTraining({ values, build, limits, gains, slots, strategy, protect, done }) {
+    const total = statNames.reduce((sum, k) => sum + values[k], 0);
+    const gap = k => build[k] - (total ? values[k] / total * 100 : 0);
+    const ranked = statNames.filter(k => build[k] > 0).sort((a,b) => gap(b) - gap(a));
+    const names = ranked.filter(k => limits[k] > 0);
+    const hint = ranked.length && !names.includes(ranked[0]) && gap(ranked[0]) > 0
+      ? " Switch gyms to train " + ranked[0] + ", the largest shortfall." : "";
+    if (!Number.isSafeInteger(slots) || slots < 1) return { message: "No whole train fits the energy remaining." };
+    if (!names.length) return { message: "No available Train button for this build." + hint };
+    const qualified = iso(values) || frontline(values);
+    const missing = names.filter(k => !Number.isFinite(gains[k]) || gains[k] <= 0);
+    if (missing.length && ((protect && qualified) || strategy !== "build"))
+      return { message: "Enter estimated points per train for " + missing.join(", ") + " in Training settings." };
+    const peak = Math.max(...names.map(k => gains[k] || 1));
+    const weight = k => Math.max(0.01, build[k] + gap(k)) *
+      (strategy === "balanced" ? 0.75 + 0.25 * gains[k] / peak : 1);
+    const counts = Object.fromEntries(names.map(k => [k, 0]));
+    const projected = { ...values };
+    let limited = false;
+    // Never rely on a future batch to offset another batch crossing a cutoff.
+    function fits(k) {
+      if (counts[k] >= limits[k]) return false;
+      if (!protect || !qualified) return true;
+      const after = { ...projected, [k]: projected[k] + gains[k] };
+      const ok = (!iso(values) || iso({ ...after, defense: values.defense })) &&
+        (!frontline(values) || frontline({ ...after, strength: values.strength, speed: values.speed }));
+      if (!ok) limited = true;
+      return ok;
+    }
+    for (let i = 0; i < slots; i++) {
+      const eligible = names.filter(fits);
+      if (!eligible.length) break;
+      let pick;
+      if (strategy === "gain") {
+        eligible.sort((a,b) => gains[b] - gains[a]);
+        const leader = eligible[0];
+        const amount = k => done[k] + counts[k];
+        const score = k => weight(k) * gains[k] / (1 + amount(k));
+        const fresh = eligible.find(k => !amount(k));
+        pick = fresh || eligible.reduce((a,b) => score(b) > score(a) ? b : a);
+        if (pick !== leader && amount(pick) + 1 >= amount(leader) &&
+            (!fresh || (i === slots - 1 && names.some(k => k !== leader && amount(k)))))
+          pick = leader;
+      } else if (!i && gap(eligible[0]) > 0) {
+        pick = eligible[0];
+      } else {
+        pick = eligible.reduce((a,b) => weight(b) / (counts[b] + 0.5) >
+          weight(a) / (counts[a] + 0.5) ? b : a);
       }
       counts[pick]++;
+      projected[pick] += gains[pick] || 0;
     }
-    return counts;
+    const stat = names.find(k => counts[k]);
+    if (!stat) return { message: "No estimated batch preserves the specialist cutoffs." + hint };
+    return { stat, batch: counts[stat], counts, hint: (limited ? " Specialist cutoff applied." : "") + hint };
   }
-
-  function safeBatch(v, stat, gain, count) {
-    const iso = x => x.defense >= 1.25 * Math.max(x.strength, x.speed, x.dexterity);
-    const frontline = x => x.strength + x.speed >= 1.25 * (x.defense + x.dexterity);
-    while (count > 0) {
-      const after = { ...v, [stat]: v[stat] + count * gain };
-      if ((!iso(v) || iso(after)) && (!frontline(v) || frontline(after))) break;
-      count--;
-    }
-    return count;
-  }
-
+  // End planner.
   const id = name => document.getElementById(name);
   const freshSession = () => Object.fromEntries(statNames.map(k => [k, 0]));
   let completed = freshSession();
   let spent = 0;
 
-  function sessionPlan(stats, build, available) {
-    const budget = Number(id("spreadBudget").value);
-    const cost = id("spreadCost").valueAsNumber;
-    const energy = id("spreadEnergy").valueAsNumber;
-    const remaining = Math.max(0, budget - spent);
-    const split = id("spreadSplit");
-    split.textContent = remaining + " E left in the session.";
-    if (!Number.isInteger(cost) || cost < 1 || !Number.isSafeInteger(energy) || energy < 0)
-      return { message: "Enter your available E and the active gym’s energy cost per train." };
-    const slots = Math.floor(Math.min(remaining, energy) / cost);
-    if (!slots) return { message: "No whole train fits the remaining energy." };
-    const names = statNames.filter(k => available.has(k) && build[k] > 0);
-    if (!names.length) return { message: "Waiting for a trainable stat with a positive target." };
-    const gains = Object.fromEntries(names.map(k => [k, id("spreadGain-" + k).valueAsNumber]));
-    if (names.some(k => !Number.isFinite(gains[k]) || gains[k] <= 0))
-      return { message: "Enter estimated points per train for each available target stat." };
-    const counts = allocateSession(names, gains, build, stats.shares, completed, slots);
-    split.textContent += " Estimated split: " + names.filter(k => counts[k]).map(k =>
-      k + " ×" + counts[k] + " (" + counts[k] * cost + " E)").join(" · ");
-    const priority = names.sort((a,b) => (build[b] - stats.shares[b]) - (build[a] - stats.shares[a]) || gains[b] - gains[a]);
-    const protect = id("buildSelector").value === "Isoyama + Frontline (30/38/27/5)";
-    for (const stat of priority) {
-      const batch = protect ? safeBatch(stats.values, stat, gains[stat], counts[stat]) : counts[stat];
-      if (batch) return { stat, batch, message: "Train " + stat + " ×" + batch + " (" + batch * cost + " E)"
-        + (batch < counts[stat] ? " · reduced to preserve a specialist gym cutoff." : "") };
-    }
-    return { message: "No estimated batch preserves the specialist gym cutoffs." };
+  const sessionKey = "tornGymSession12";
+  const settings = ["spreadEnabled", "spreadBudget", "spreadEnergy", "spreadCost", "spreadStrategy",
+    "protectGyms", ...statNames.map(k => "spreadGain-" + k)];
+  let pending = null;
+  let activeGym = "";
+  let guided = false;
+  let forwarding = null;
+  let nativeSubmit = null;
+  let lastAction = -Infinity;
+  const focused = () => !document.hidden && document.hasFocus();
+  const unit = n => Number.isSafeInteger(n) && n > 0;
+  const readSettings = () => settings.map(key => id(key).type === "checkbox" ? id(key).checked : id(key).value);
+
+  function saveSession() {
+    try {
+      sessionStorage.setItem(sessionKey, JSON.stringify({
+        inputs: readSettings(), spent, completed, activeGym, pending
+      }));
+    } catch { id("spreadNotice").textContent = "Session storage unavailable."; }
   }
 
+  function restoreSession() {
+    try {
+      const data = JSON.parse(sessionStorage.getItem(sessionKey));
+      if (!data || data.inputs.length !== settings.length || !Number.isSafeInteger(data.spent) ||
+          data.spent < 0 || !statNames.every(k => Number.isSafeInteger(data.completed[k]) && data.completed[k] >= 0)) return;
+      settings.forEach((key,i) => {
+        const field = id(key);
+        field[field.type === "checkbox" ? "checked" : "value"] = data.inputs[i];
+      });
+      ({ spent, completed, activeGym, pending } = data);
+      if (pending) pending.manual = true;
+    } catch { sessionStorage.removeItem(sessionKey); }
+  }
+
+  function currentEnergy() {
+    const nodes = document.querySelectorAll('[data-energy-current], #barEnergy, [class*="bar___"][class*="energy"], [class*="energy" i] [class*="bar-value"], [class*="energy" i] [class*="barValue"], [class*="energy" i] [class*="bar-value"] [class*="value"], [id="energy"] [class*="value"], [aria-label^="Energy:" i]');
+    for (const el of nodes) {
+      if (!el.getClientRects().length) continue;
+      const raw = el.getAttribute("data-energy-current") || el.getAttribute("aria-valuenow") ||
+        ((el.getAttribute("aria-label") || "") + " " + el.textContent).match(/(?:energy\s*:?\s*|^)\s*([\d,]+)\s*\//i)?.[1];
+      if (raw && /^[\d,]+$/.test(raw)) return Number(raw.replace(/,/g, ""));
+    }
+    return null;
+  }
+
+  function gymContext() {
+    const label = observedRoot.querySelector('[data-active-gym], [class*="gymName"], [class*="gym-name"], [class*="currentGym"] h4, [aria-selected="true"]');
+    const gym = observedRoot.dataset.gymId || label?.dataset.activeGym || label?.textContent.trim() || "";
+    const cost = Number(observedRoot.querySelector("[data-energy-per-train]")?.dataset.energyPerTrain ||
+      observedRoot.dataset.energyPerTrain ||
+      observedRoot.textContent.match(/(\d+)\s*(?:energy|E)\s*(?:per|\/)\s*train\b/i)?.[1]);
+    return { gym, cost: unit(cost) ? cost : null, energy: currentEnergy() };
+  }
+
+  function settle(success) {
+    const p = pending;
+    if (!p) return;
+    pending = null;
+    clearTimeout(waitTimer);
+    if (success) {
+      if (p.spread) {
+        completed[p.stat] += p.batch;
+        spent += p.batch * p.cost;
+      }
+      if (p.cost && p.energy != null)
+        id("spreadEnergy").value = Math.max(0, p.energy - p.batch * p.cost);
+    }
+    id("spreadNotice").textContent = success ? "Recorded " + p.stat + " ×" + p.batch + "." : "Attempt dismissed. Check your energy before planning.";
+    saveSession();
+  }
+
+  let waitTimer;
+  function checkResult(stats, ctx) {
+    if (!pending || pending.manual) return;
+    const p = pending;
+    const changed = statNames.filter(k => stats.values[k] !== p.before[k]);
+    if (Date.now() - p.time > 15000 || ctx.gym !== p.gym ||
+        changed.some(k => k !== p.stat)) {
+      p.manual = true;
+      saveSession();
+      return;
+    }
+    if (stats.values[p.stat] > p.before[p.stat] &&
+        (p.live == null || !p.cost || ctx.energy === p.live - p.batch * p.cost))
+      settle(true);
+  }
+
+  function beginAttempt(plan) {
+    const { stat, batch, cost, energy, live, gym, spread } = plan;
+    pending = { stat, batch, cost, energy, live, gym, spread,
+      before: { ...latestStats.values }, time: Date.now() };
+    resetTrainButton();
+    saveSession();
+    waitTimer = setTimeout(() => {
+      if (pending) {
+        pending.manual = true;
+        if (focused()) refreshStats();
+      }
+    }, 15500);
+  }
   function happyJumpTip(stat, values, mode) {
     const cutoff = mode === "dvd" ? 800000 : 400000;
     if (mode === "off" || !stat || !(values[stat] >= cutoff)) return "";
     const name = stat[0].toUpperCase() + stat.slice(1);
     return name + " has reached the " + cutoff.toLocaleString("en-US") +
       " per-stat guideline. Prefer regular training over stacking energy for a happy jump.";
-  }
-
-  // Use a short cycle so the next gym update can steer training toward the build again.
-  function buildBatch(next, build, shares, available, maxTrains) {
-    const slots = Number.isSafeInteger(maxTrains) ? Math.max(0, Math.min(10, maxTrains)) : 10;
-    if (!slots) return 0;
-    const weight = stat => Math.max(0, 2 * build[stat] - shares[stat]);
-    const totalWeight = [...available].filter(stat => build[stat] > 0)
-      .reduce((sum, stat) => sum + weight(stat), 0);
-    return totalWeight ? Math.max(1, Math.round(slots * weight(next) / totalWeight)) : 1;
   }
 
   let reviewedPlan = null;
@@ -357,71 +440,105 @@ GM_addStyle(`
     return null;
   }
 
+  let recommendation = null;
+
   function updateTrainingGuide(stats, build, review = false) {
+    const ctx = gymContext();
+    if (review) guided = true;
+    checkResult(stats, ctx);
+    if (ctx.gym && activeGym && activeGym !== ctx.gym) {
+      id("spreadCost").value = "";
+      for (const k of statNames) id("spreadGain-" + k).value = "";
+      id("spreadNotice").textContent = "Gym changed. Check the cost and enter fresh gain estimates.";
+    }
+    if (ctx.gym && ctx.gym !== activeGym) {
+      activeGym = ctx.gym;
+      saveSession();
+    }
     const buttons = new Map();
+    const groups = {};
     for (const button of observedRoot.querySelectorAll("button")) {
-      const stat = trainButtonStat(button);
-      if (stat) buttons.set(button, stat);
+      const k = trainButtonStat(button);
+      if (!k) continue;
+      buttons.set(button, k);
+      if (button.getClientRects().length && !button.matches(":disabled, [aria-disabled='true']") &&
+          !button.closest("[hidden], [inert]")) (groups[k] ||= []).push(button);
     }
-
-    const available = new Set();
-    for (const [button, stat] of buttons) {
-      if (button.getClientRects().length && !button.matches(":disabled, [aria-disabled='true']") && !button.closest("[hidden], [inert]")) {
-        available.add(stat);
+    const spread = id("spreadEnabled").checked;
+    const strategy = spread ? id("spreadStrategy").value : "build";
+    const gains = Object.fromEntries(statNames.map(k => [k, id("spreadGain-" + k).valueAsNumber]));
+    const remaining = Number(id("spreadBudget").value) - spent;
+    const cost = ctx.cost || id("spreadCost").valueAsNumber || null;
+    const inputE = id("spreadEnergy").valueAsNumber;
+    const energy = ctx.energy ?? (Number.isSafeInteger(inputE) ? inputE : null);
+    const priced = unit(cost) && energy != null && energy >= 0;
+    const slots = priced ? Math.floor(Math.min(spread ? remaining : 10 * cost, energy) / cost) : 10;
+    const limits = {}, fields = {};
+    let missingEnergy = false;
+    for (const [k, list] of Object.entries(groups)) {
+      if (list.length !== 1) continue;
+      const field = fields[k] = quantityField(list[0]);
+      if (!field) continue;
+      const max = field.max?.trim() ? Number(field.max) : null;
+      if (max !== null && !(unit(max) || max === 0)) continue;
+      if (!priced && max == null) {
+        missingEnergy = true;
+        continue;
       }
+      limits[k] = max == null ? slots : Math.min(slots, max);
     }
-
-    let next = null;
-    let largestGap = -Infinity;
-    for (const stat of statNames) {
-      if (!available.has(stat) || !(build[stat] > 0)) continue;
-      const gap = build[stat] - stats.shares[stat];
-      if (gap > largestGap) {
-        next = stat;
-        largestGap = gap;
-      }
-    }
-
-    const plan = id("spreadEnabled").checked ? sessionPlan(stats, build, available) : null;
-    if (plan) next = plan.stat;
-    const candidates = [...buttons].filter(([button, stat]) =>
-      stat === next && button.getClientRects().length && !button.matches(":disabled, [aria-disabled='true']"));
-    const field = candidates.length === 1 ? quantityField(candidates[0][0]) : null;
-    const batch = plan ? plan.batch : next && buildBatch(next, build, stats.shares, available, field?.max?.trim() ? Number(field.max) : NaN);
-    const signature = JSON.stringify([id("buildSelector").value, !!plan, next, batch, stats.values]);
-    if (review) {
-      reviewedPlan = next && batch ? signature : null;
-      id("buildFillStatus").textContent = "";
-    }
-    if (reviewedPlan !== signature) reviewedPlan = null;
-    if (preparedTrain && (preparedTrain.signature !== reviewedPlan ||
-        preparedTrain.button !== candidates[0]?.[0] || candidates.length !== 1 ||
-        preparedTrain.field !== field || field.value !== String(batch))) resetTrainButton();
-    const ready = reviewedPlan !== null;
+    const forcedProtection =  id("buildSelector").value === "Isoyama + Frontline (30/38/27/5)" ||
+      (build.strength === 30 && build.defense === 38 && build.speed === 27 && build.dexterity === 5);
+    const protect = forcedProtection || id("protectGyms").checked;
+    id("protectGyms").disabled = forcedProtection;
+    const plan = (!priced && (spread || missingEnergy || energy === 0 ||
+      (cost != null && !unit(cost)) || (energy != null && energy < 0))) ? { message: "Check available E and cost per train in Training settings." } :
+      planTraining({ values: stats.values, build, limits, gains, slots, strategy, protect, done: completed });
+    const next = plan.stat, batch = plan.batch;
+    const field = fields[next], button = groups[next]?.[0];
+    const signature = JSON.stringify([id("buildSelector").value, build, readSettings(), ctx, limits, spent,
+      stats.values, next, batch, field?.max, field?.min, field?.step]);
+    recommendation = next && !pending ? { stat: next, batch, signature, button, field,
+      spread, cost, energy, live: ctx.energy, gym: ctx.gym } : null;
+    if (preparedTrain && (!recommendation || preparedTrain.signature !== signature ||
+        preparedTrain.button !== button || preparedTrain.field !== field || field.value !== String(batch) ||
+        field.validity?.valid === false)) resetTrainButton();
+    reviewedPlan = recommendation?.signature || null;
     clearTrainingMarks(observedRoot);
-    for (const [button, stat] of buttons) {
-      if (ready && stat === next) {
-        button.dataset.buildTraining = "next";
-        if (batch) button.dataset.buildBatch = batch;
+    for (const [node] of buttons) {
+      if (pending || (guided && lockEnabled && node !== button)) node.dataset.buildTraining = "locked";
+      else if (guided && node === button) {
+        node.dataset.buildTraining = "next";
+        node.dataset.buildBatch = batch;
       }
-      else if (ready && lockEnabled && next) button.dataset.buildTraining = "locked";
     }
-    if (!ready && !review) id("buildFillStatus").textContent = "";
     const tip = id("happyJumpTip");
     tip.textContent = happyJumpTip(next, stats.values, id("jumpGuideline").value);
     tip.hidden = !tip.textContent;
-    const status = document.getElementById("buildTrainingStatus");
-    if (!ready && !review) status.textContent = "Click Plan training to check your selected build.";
-    else if (plan) status.textContent = plan.message;
-    else if (next && !batch) status.textContent = "No whole train is available.";
-    else if (next) {
-      const name = next[0].toUpperCase() + next.slice(1);
-      status.textContent = "Train " + name + " ×" + batch + " · " + stats[next + "Percentage"] + "% now / " + build[next] + "% target";
+    id("spreadSplit").textContent = spread ? Math.max(0, remaining) + " E left. " +
+      (plan.counts ? "Estimated split · " + Object.entries(plan.counts).filter(([,n]) => n)
+        .map(([k,n]) => k + " ×" + n + " (" + n * cost + " E)").join(" · ") : "") : "";
+    id("spreadContext").textContent = (ctx.gym || "Verify active gym") + " · " +
+      (ctx.energy == null ? "Manual energy" : ctx.energy + " E live") + " · " +
+      (ctx.cost ? ctx.cost + " E/train live" : "Manual cost");
+    id("buildPlanTraining").disabled = !!pending;
+    id("spreadResolve").hidden = !pending?.manual;
+    id("spreadReset").disabled = !!pending;
+    id("spreadInputs").disabled = !!pending;
+    const status = id("buildTrainingStatus");
+    if (pending) {
+      status.textContent = (pending.manual ? "Check Torn's result for " : "Waiting for ") +
+        pending.stat + " ×" + pending.batch + ".";
+    } else if (!next) {
+      status.textContent = plan.message + (guided && lockEnabled ? " Turn off the lock to train manually." : "");
+      if (review) id("spreadPanel").open = true;
     } else {
-      status.textContent = "No enabled Train button was found for a stat in your build. Check which stats your current gym offers and your available energy.";
+      status.textContent = "Train " + next + " ×" + batch + (unit(cost) ? " (" + batch * cost + " E)" : "") +
+        " · " + stats[next + "Percentage"] + "% now / " + build[next] + "% target" + plan.hint +
+        (protect ? " Estimated protection active." : "") +
+        (!priced ? " Check energy and gym cost before training." : "");
     }
   }
-
   function quantityField(button) {
     for (let group = button.parentElement; group && group !== observedRoot; group = group.parentElement) {
       const trainButtons = [...group.querySelectorAll("button")].filter(item =>
@@ -462,7 +579,7 @@ GM_addStyle(`
     }
     const stat = trainButtonStat(button);
     const label = "Train " + stat[0].toUpperCase() + stat.slice(1) + " ×" + quantity;
-    if (field.value === String(quantity) && field.isConnected && button.isConnected) {
+    if (field.value === String(quantity) && field.isConnected && button.isConnected && field.validity?.valid !== false) {
       preparedTrain = { button, field, signature: reviewedPlan };
       id("buildPlanTraining").textContent = label;
       status.textContent = "Quantity set. Press " + label + " to train.";
@@ -473,20 +590,34 @@ GM_addStyle(`
 
   function guardTraining(event) {
     const button = event.type === "submit" ? event.submitter : event.target.closest?.("button");
-    if (button === preparedTrain?.button && preparedTrain) resetTrainButton();
-    if (button?.dataset.buildBatch && observedRoot?.contains(button) && id("spreadEnabled").checked) {
-      id("spreadStat").value = trainButtonStat(button);
-      const field = quantityField(button);
-      id("spreadQty").value = field ? field.value : button.dataset.buildBatch;
+    if (!button || !observedRoot?.contains(button) || !trainButtonStat(button)) return;
+    if (button === forwarding) return;
+    if (event.type === "submit" && button === nativeSubmit) {
+      nativeSubmit = null;
+      return;
     }
-    if (button?.dataset.buildTraining === "locked" && observedRoot?.contains(button)) {
+    if (focused() && !pending) refreshStats();
+    const plan = recommendation;
+    const matches = plan && button === plan.button && plan.field.value === String(plan.batch) &&
+      plan.field.validity?.valid !== false;
+    if (pending || (guided && lockEnabled && (!matches || !focused()))) {
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (!pending) id("buildFillStatus").textContent = "Press Plan training to refresh the quantity or turn off the lock.";
+      return;
+    }
+    if (guided && matches && focused() && event.isTrusted) {
+      beginAttempt(plan);
+      // Allow the form submission belonging to this exact click.
+      if (event.type === "click") nativeSubmit = button;
+      setTimeout(() => {
+        nativeSubmit = null;
+        if (focused()) refreshStats();
+      }, 0);
     }
   }
   document.addEventListener("click", guardTraining, true);
   document.addEventListener("submit", guardTraining, true);
-
   function readGymStats(root) {
     const values = {};
     for (const item of root.querySelectorAll("li")) {
@@ -513,8 +644,10 @@ GM_addStyle(`
   }
 
   function refreshStats() {
+    if (!focused()) return;
     const stats = observedRoot && readGymStats(observedRoot);
     if (!stats) {
+      recommendation = null;
       reviewedPlan = null;
       resetTrainButton();
       clearTrainingMarks(observedRoot);
@@ -539,7 +672,7 @@ GM_addStyle(`
     observedRoot = root;
     if (root) gymObserver.observe(root, {
       childList: true, subtree: true, characterData: true,
-      attributeFilter: ["disabled", "aria-disabled", "aria-label", "hidden", "inert"],
+      attributeFilter: ["disabled", "aria-disabled", "aria-label", "hidden", "inert", "max", "min", "step", "aria-selected", "data-gym-id", "data-energy-per-train"],
     });
     refreshStats();
   }
@@ -596,18 +729,27 @@ GM_addStyle(`
             <p id="happyJumpTip" hidden></p>
             <label>Happy-jump reminder <select id="jumpGuideline"><option value="standard">Standard · 400k per stat</option><option value="dvd">10★ Adult Novelties + eDVD · 800k per stat</option><option value="off">Off</option></select></label>
             <label><input type="checkbox" id="buildTrainingLock"> Lock other Train buttons</label>
-            <details id="spreadPanel"><summary>Session energy planner</summary>
-              <label><input type="checkbox" id="spreadEnabled"> Use gain-weighted spread</label>
+            <p id="spreadNotice" role="status"></p>
+            <div id="spreadResolve" hidden>
+              <button type="button" id="spreadRecord">Confirmed successful</button>
+              <button type="button" id="spreadDismiss">Did not train</button>
+            </div>
+            <details id="spreadPanel"><summary>Training settings &amp; session energy</summary>
+              <p id="spreadContext"></p>
+              <fieldset id="spreadInputs" style="border:0;min-width:0;padding:0">
+              <label><input type="checkbox" id="protectGyms"> Preserve Isoyama and Frontline (always on for 30/38/27/5)</label>
+              <label><input type="checkbox" id="spreadEnabled"> Use session budget</label>
+              <label>Session strategy <select id="spreadStrategy">
+                <option value="balanced">Balanced</option><option value="build">Build Priority</option>
+                <option value="gain">Gain Priority</option></select></label>
+              <p>Visible live values override manual entries. Check these after switching gyms.</p>
               <p><label>Session budget (E) <select id="spreadBudget"><option>100</option><option>150</option><option>400</option></select></label>
               <label>Available E <input type="number" min="0" id="spreadEnergy"></label>
               <label>E per train <input type="number" min="1" id="spreadCost"></label></p>
               <p>Estimated points per train at this gym (last gain ÷ number of trains)</p>
               ${statNames.map(k => `<label>${k} <input type="number" min="0" step="any" id="spreadGain-${k}"></label>`).join(" ")}
+              </fieldset>
               <p id="spreadSplit"></p>
-              <p>After a successful train, record the actual batch.</p>
-              <select id="spreadStat" aria-label="Stat trained">${statNames.map(k => `<option>${k}</option>`).join("")}</select>
-              <input type="number" min="1" step="1" id="spreadQty" aria-label="Completed trains">
-              <button type="button" id="spreadRecord">Record batch</button>
               <button type="button" id="spreadReset">New session</button>
             </details>
             <div id="statsDisplay"></div>
@@ -643,17 +785,27 @@ GM_addStyle(`
     const redraw = () => {
       if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value]);
     };
+    restoreSession();
     id("buildPlanTraining").addEventListener("click", event => {
-      if (!event.isTrusted) return;
+      if (!event.isTrusted || !focused() || pending || event.detail > 1) return;
+      const now = performance.now();
+      if (now - lastAction < 650) return;
+      lastAction = now;
       const previous = preparedTrain;
       refreshStats();
-      if (previous && preparedTrain === previous && latestStats && reviewedPlan === previous.signature) {
-        resetTrainButton();
-        previous.button.click();
+      if (!latestStats || pending) return;
+      if (previous && preparedTrain === previous && recommendation && previous.signature === recommendation.signature) {
+        beginAttempt(recommendation);
+        forwarding = previous.button;
+        try { previous.button.click(); }
+        finally { forwarding = null; refreshStats(); }
         return;
       }
-      if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value], true);
-      if (latestStats && reviewedPlan) setTrainAmount();
+      updateTrainingGuide(latestStats, loadBuilds()[buildSelector.value], true);
+      if (reviewedPlan) setTrainAmount();
+    });
+    id("buildPlanTraining").addEventListener("keydown", e => {
+      if (e.repeat) e.preventDefault();
     });
     const guideline = id("jumpGuideline");
     guideline.value = localStorage.getItem("tornHappyJumpGuideline") || "standard";
@@ -661,28 +813,27 @@ GM_addStyle(`
       localStorage.setItem("tornHappyJumpGuideline", guideline.value);
       redraw();
     });
-    id("spreadPanel").addEventListener("input", redraw);
+    id("spreadPanel").addEventListener("input", () => {
+      saveSession();
+      redraw();
+    });
     id("spreadReset").addEventListener("click", () => {
+      if (pending) return;
       spent = 0;
       completed = freshSession();
       id("spreadEnergy").value = "";
-      id("spreadQty").value = "";
+      id("spreadNotice").textContent = "New session. Check your available energy.";
+      resetTrainButton();
+      saveSession();
       redraw();
     });
-    id("spreadRecord").addEventListener("click", () => {
-      const qty = id("spreadQty").valueAsNumber;
-      const cost = id("spreadCost").valueAsNumber;
-      const energy = id("spreadEnergy").valueAsNumber;
-      if (![qty, cost, energy].every(Number.isSafeInteger) || qty < 1 || cost < 1 || qty * cost > energy) {
-        alert("Check the actual quantity, energy per train and available energy before recording.");
-        return;
-      }
-      completed[id("spreadStat").value] += qty;
-      spent += qty * cost;
-      id("spreadEnergy").value = energy - qty * cost;
-      id("spreadQty").value = "";
-      redraw();
-    });
+    for (const key of ["spreadRecord", "spreadDismiss"]) {
+      id(key).addEventListener("click", event => {
+        if (!event.isTrusted || !pending?.manual) return;
+        settle(key === "spreadRecord");
+        refreshStats();
+      });
+    }
 
     const toggle = document.getElementById("buildTrainingLock");
     toggle.checked = lockEnabled;
@@ -811,6 +962,28 @@ GM_addStyle(`
     `;
   }
  
-  new MutationObserver(bindGym).observe(document.documentElement, { childList: true, subtree: true });
-  bindGym();
+  function resume() {
+    if (!focused()) {
+      resetTrainButton();
+      return;
+    }
+    bindGym();
+    refreshStats();
+  }
+  window.addEventListener("focus", resume);
+  window.addEventListener("blur", () => resetTrainButton());
+  document.addEventListener("visibilitychange", resume);
+  document.addEventListener("input", event => {
+    if (focused() && event.isTrusted && observedRoot?.contains(event.target)) refreshStats();
+  }, true);
+  new MutationObserver(records => {
+    if (!focused()) return;
+    if (observedRoot !== document.getElementById("gymroot")) bindGym();
+    else if (pending && records.some(r => !id("statsContainer")?.contains(r.target) &&
+        !observedRoot?.contains(r.target))) {
+      if (currentEnergy() !== pending.live) refreshStats();
+    }
+  }).observe(document.documentElement, { childList: true, subtree: true, characterData: true,
+    attributeFilter: ["aria-valuenow", "data-energy-current"] });
+  if (focused()) bindGym();
 })();
