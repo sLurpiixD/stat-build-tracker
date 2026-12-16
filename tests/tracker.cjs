@@ -209,3 +209,17 @@ request.onload({status:200,responseText:JSON.stringify({bars:{energy:{current:15
 check(guided.ids.energySource.textContent.includes("25 E/train") &&
   ["Strength","Speed"].some(k=>guided.ids.buildPlanTraining.textContent.includes(k)),"specialist gym automatically detected");
 console.log("Selected-build API flow passed");
+
+let prompts = 0;
+const setup = browser("apollo", {window:{listeners:{},addEventListener(){},prompt(){prompts++;return null;}}});
+const controls = setup.ids;
+controls.energyConnect.listeners.click({isTrusted:true});
+check(controls.trackerTerms.hidden === false && !prompts, "show API terms before asking for a key");
+controls.trackerEnterKey.listeners.click({isTrusted:false});
+check(!prompts, "ignore scripted key prompt");
+controls.trackerEnterKey.listeners.click({isTrusted:true});
+check(prompts === 1, "manual key entry");
+controls.trackerCancelKey.listeners.click();
+controls.trackerEnterKey.listeners.click({isTrusted:true});
+check(controls.trackerTerms.hidden && prompts === 1, "cancel hides terms and blocks entry");
+console.log("API disclosure checks passed");

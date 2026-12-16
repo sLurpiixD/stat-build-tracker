@@ -1,9 +1,12 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.14
-// @description  Display current stats and target percentages based on build selection in Torn, with custom builds, storage, and conditional highlighting.
-// @author       kernel_panic [3572165]
+// @version      0.0.15
+// @description  Track your build, estimate gym gains and prepare a batch for manual confirmation.
+// @author       sLurpiixD
+// @license      GPL-3.0-only
+// @homepageURL  https://github.com/sLurpiixD/stat-build-tracker
+// @supportURL   https://github.com/sLurpiixD/stat-build-tracker/issues
 // @match        https://www.torn.com/gym.php*
 // @updateURL    https://raw.githubusercontent.com/sLurpiixD/stat-build-tracker/main/stat-build-tracker.user.js
 // @downloadURL  https://raw.githubusercontent.com/sLurpiixD/stat-build-tracker/main/stat-build-tracker.user.js
@@ -15,6 +18,13 @@
 // @grant        GM_deleteValue
 // @connect      api.torn.com
 // ==/UserScript==
+//
+// Original tracker by kernel_panic [3572165].
+// https://github.com/kernel-panic-torn/stat-build-tracker
+// Modified and maintained by sLurpiixD, 2026-12-17.
+// This fork adds build-based training plans, gym checks and optional Torn API access.
+// Distributed under GNU GPL v3, without warranty.
+// https://github.com/sLurpiixD/stat-build-tracker/blob/main/LICENSE
  
 GM_addStyle(`
   [data-build-training="locked"] { opacity: .45 !important; cursor: not-allowed !important; }
@@ -178,7 +188,11 @@ GM_addStyle(`
       width: 100%;
   }
  
-  #energyDisconnect[hidden] { display: none; }
+  #energyDisconnect[hidden], #trackerTerms[hidden] { display: none; }
+  #trackerTerms { max-width: 36rem; margin: 12px auto; padding: 10px; background: #222; color: #fff; }
+  #trackerTerms table { width: 100%; border-collapse: collapse; text-align: left; }
+  #trackerTerms th, #trackerTerms td { padding: 6px; border-bottom: 1px solid #555; white-space: normal; }
+  #trackerTerms th { width: 32%; vertical-align: top; }
 `);
  
 (function () {
@@ -800,6 +814,20 @@ GM_addStyle(`
             <p id="energySource" role="status"></p>
             <button type="button" id="energyConnect">Connect Torn API</button>
             <button type="button" id="energyDisconnect" hidden>Disconnect API</button>
+            <section id="trackerTerms" hidden aria-label="Torn API terms">
+              <table>
+                <caption>How this tracker uses your Torn API key</caption>
+                <tbody>
+                  <tr><th scope="row">Data storage</th><td>Local only. Readings expire after 15 seconds. Gain estimates stay in memory until reload.</td></tr>
+                  <tr><th scope="row">Data sharing</th><td>Only you. No data goes to the developer or third parties.</td></tr>
+                  <tr><th scope="row">Purpose of use</th><td>Read energy, happiness and active gym to estimate gains and plan your training.</td></tr>
+                  <tr><th scope="row">Key storage and sharing</th><td>Saved in Tampermonkey for this script and sent only to api.torn.com. Disconnect to delete the saved key.</td></tr>
+                  <tr><th scope="row">Key access level</th><td>Minimal Access. Uses your own bars and gym on connection and when planning.</td></tr>
+                </tbody>
+              </table>
+              <button type="button" id="trackerEnterKey">Enter API key</button>
+              <button type="button" id="trackerCancelKey">Cancel</button>
+            </section>
             <div id="statsDisplay"></div>
             <button class="add-build-button" id="showAddBuildForm">ADD BUILD</button>
             <form class="add-build-form" id="addBuildForm">
@@ -835,6 +863,14 @@ GM_addStyle(`
     };
     id("energyConnect").addEventListener("click", event => {
       if (!event.isTrusted || pending || reading) return;
+      id("trackerTerms").hidden = false;
+      id("trackerTerms").scrollIntoView?.({block:"nearest"});
+    });
+    id("trackerCancelKey").addEventListener("click", () => {
+      id("trackerTerms").hidden = true;
+    });
+    id("trackerEnterKey").addEventListener("click", event => {
+      if (!event.isTrusted || !focused() || pending || reading || id("trackerTerms").hidden) return;
       const key = window.prompt("Enter a Torn Minimal Access key for energy, happiness and active gym. Stored in Tampermonkey and sent only to api.torn.com. Cancel to leave unchanged.");
       if (!key?.trim()) return;
       if (!/^[a-zA-Z0-9]{16}$/.test(key.trim())) {
@@ -844,6 +880,7 @@ GM_addStyle(`
       invalidateEnergy();
       modifiers.clear();
       apiKey = key.trim();
+      id("trackerTerms").hidden = true;
       GM_setValue(keyName, apiKey);
       refreshStats();
       requestEnergy(false);
@@ -851,6 +888,7 @@ GM_addStyle(`
     id("energyDisconnect").addEventListener("click", event => {
       if (!event.isTrusted || pending) return;
       invalidateEnergy();
+      id("trackerTerms").hidden = true;
       GM_deleteValue(keyName);
       apiKey = "";
       modifiers.clear();
