@@ -9,28 +9,24 @@ const plan = new Function("statNames", source.slice(source.indexOf("  // Planner
   "return planTraining;")(names);
 const run = overrides => plan({ values, build, limits: stats(40), gains: stats(200),
   slots: 10, protect: true, ...overrides });
-{
-  check(run({}).counts.strength <= 2, "Isoyama cap ");
-  check(run({values: stats(3000,3751,2502,650), limits: stats(1,0,1,0),
-    slots: 1, gains: stats(10,0,9,0)}).stat === "speed", "reallocate unsafe slot");
-  check(!run({gains: stats(NaN)}).stat, "unknown gains");
-}
+check(run({}).counts.strength <= 2, "Isoyama cap");
+check(run({values: stats(3000,3751,2502,650), limits: stats(1,0,1,0),
+  slots: 1, gains: stats(10,0,9,0)}).stat === "speed", "reallocate unsafe slot");
+check(!run({gains: stats(NaN)}).stat, "unknown gains");
 check(run({values: stats(30000,41000,27000,5000)}).stat === "strength", "Rock Salt");
 check(run({values: stats(30000,38000,27000,4000)}).stat === "dexterity", "Dex deficit");
-check(!run({slots:0}).stat, "empty session");
-check(run({slots:40, gains:stats(1)}).batch > run({slots:10, gains:stats(1)}).batch, "budget scaling");
+check(!run({slots:0}).stat, "no affordable trains");
+check(run({slots:40, gains:stats(1)}).batch > run({slots:10, gains:stats(1)}).batch, "available energy scaling");
 check(run({gains:stats(100,100,100,101)}).counts.dexterity <= 1, "small gain advantage");
 for (let slots = 1; slots <= 40; slots++) {
-  {
-    const gains = stats(33,47,101,210);
-    const {counts} = run({slots,gains});
-    check(Object.values(counts).reduce((a,b)=>a+b,0) <= slots, "over budget");
-    const v = {...values};
-    for (const k of Object.keys(counts)) {
-      v[k] += counts[k]*gains[k];
-      check(v.defense >= 1.25*Math.max(v.strength,v.speed,v.dexterity), "Isoyama");
-      check(v.strength+v.speed >= 1.25*(v.defense+v.dexterity), "Frontline");
-    }
+  const gains = stats(33,47,101,210);
+  const {counts} = run({slots,gains});
+  check(Object.values(counts).reduce((a,b)=>a+b,0) <= slots, "over budget");
+  const v = {...values};
+  for (const k of Object.keys(counts)) {
+    v[k] += counts[k]*gains[k];
+    check(v.defense >= 1.25*Math.max(v.strength,v.speed,v.dexterity), "Isoyama");
+    check(v.strength+v.speed >= 1.25*(v.defense+v.dexterity), "Frontline");
   }
 }
 console.log("Planner checks passed");

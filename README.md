@@ -1,64 +1,57 @@
 # Torn Stat Build Tracker
 
-**Developed and maintained by [sLurpiixD](https://github.com/sLurpiixD).** This fork adds training recommendations, automatic quantity selection, specialist gym checks, optional Torn API integration and regression tests.
+A Tampermonkey userscript by [sLurpiixD](https://github.com/sLurpiixD) that compares your battle stats with your target build and fills the recommended training quantity in [Torn’s gym](https://www.torn.com/gym.php).
 
-The [original tracker](https://github.com/kernel-panic-torn/stat-build-tracker) was created by kernel_panic [3572165]. This modified version was updated on 2026-12-17 and retains the [GNU GPL v3 license](LICENSE). It is distributed without warranty.
+**[Install or update the userscript](https://raw.githubusercontent.com/sLurpiixD/stat-build-tracker/main/stat-build-tracker.user.js)** · [View source](stat-build-tracker.user.js) · [Report a bug](https://github.com/sLurpiixD/stat-build-tracker/issues)
 
-### Dependencies
-- [TamperMonkey](https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo?hl=en-US)
+## Get started
 
-### Latest version
-[Install v0.0.15 for Tampermonkey](https://raw.githubusercontent.com/sLurpiixD/stat-build-tracker/main/stat-build-tracker.user.js)
+1. Install [Tampermonkey](https://www.tampermonkey.net/), open the install link above and confirm the installation.
+2. Open or reload the gym. Choose a preset or create a custom build using percentages that add up to 100.
+3. Press **Plan training**. Check the recommended stat, quantity and energy cost.
+4. Press the same button again to train the displayed batch. Repeat for your next batch, including after a refill.
 
-### Screenshots
+Each batch needs your confirmation. The tracker never queues or retries training. If the result is uncertain, check your stats in Torn before planning again.
 
-#### What to expect
-![Gym _ TORN - Brave 2_1_2025 10_30_36 PM](https://github.com/user-attachments/assets/ace5c3eb-2a89-4949-96af-b96f9fb20952)
+## How recommendations work
 
+The tracker prioritizes stats below their target share and adjusts the split using estimated gains. It uses [gym ratings and the gain formula](https://wiki.torn.com/wiki/Gym), then adjusts its estimates using observed results while the page stays open. Bonuses and variation in actual gains can affect recommendations.
 
-#### Creating a new build
-![Gym _ TORN - Brave 2_1_2025 10_35_57 PM](https://github.com/user-attachments/assets/4324cb45-40ca-42ef-b6a6-3e99ca525bea)
+- **Specialist gyms** — For targets that satisfy both Isoyama and Frontline ratios, such as 30% STR, 38% DEF, 27% SPD and 5% DEX, the planner checks each ratio you currently meet. It can reduce a batch or suggest another stat. Estimates cannot guarantee continued access.
+- **Training lock** — Blocks other stat buttons while a recommendation is active. Turn it off to train manually.
+- **Happy-jump reminder** — Uses a per-stat guideline of 400,000 by default. Choose 800,000 for eDVD jumps with the 10-star Adult Novelties perk, or turn it off.
 
+## Optional Torn API
 
-### Features
+For automatic energy, happiness and gym detection, select **Connect Torn API**, review the disclosure and choose **Enter API key**. Use a dedicated [Minimal Access key](https://www.torn.com/preferences.php#tab=api). Without a key, the tracker relies on visible gym data and may suggest smaller batches.
 
-#### Plan and train
+| Topic | What the tracker does |
+| --- | --- |
+| Access and purpose | Requests your own `bars` and `gym` from Torn API v2 when connecting or planning. No background polling. |
+| Key storage | Saves the key in Tampermonkey and sends it only to `api.torn.com`. Disconnect to delete the saved key. Revoke it in Torn to disable it everywhere. |
+| Data sharing | No data goes to the developer or third parties. |
+| Local storage | Remembers builds, the selected build, the training lock and the reminder preference. |
+| Temporary data | API readings expire after 15 seconds. Estimates and pending actions stay in memory until reload. |
 
-Choose your build. Press **Plan training** to select the stat and fill its quantity. Review the label and press **Train [stat] ×[quantity]** on that same button. Each batch requires your own confirmation. The next plan uses your current energy, including refills. There is no session to start or reset.
+## Troubleshooting
 
-The planner combines percentage shortfalls with estimated gains. For builds targeting both specialist ratios, including 30/38/27/5, it checks each currently satisfied cutoff and tries a smaller batch or another eligible stat if needed. Estimates use the [Torn Wiki gym model and gym ratings](https://wiki.torn.com/wiki/Gym), happiness and base stats. The script adjusts for observed gains within the page. Bonuses, randomness, happy jumps and very high stats can affect accuracy. A safety margin reduces cutoff risk but cannot guarantee eligibility.
+- **The button returns to Plan training.** Review the new plan if the reading expired, the gym changed or you switched tabs.
+- **An old interface still appears.** Keep one copy of **Torn Battle Stat Builds** enabled in Tampermonkey. Use the install link above and reload the gym.
+- **Reporting an issue.** Include the userscript version, browser, gym and steps to reproduce. Remove API keys and private account details from screenshots.
 
-#### Optional Torn API
+## Development
 
-For automatic gym, energy and happiness detection, use **Connect Torn API** once with a dedicated [Minimal Access key](https://www.torn.com/preferences.php#tab=api). Review the disclosure table and choose **Enter API key**. Existing keys are reused. Each plan requests your own bars and gym together from Torn API v2. There is no polling. Check that the detected gym is correct. With no API key, the planner uses visible gym data and conservative fallback estimates, which can limit the batch.
+The installable script is the source. No build step or package installation is required. Run these checks from the repository root with Node.js.
 
-The key stays in Tampermonkey storage and goes only to api.torn.com. No data is shared with third parties or sold. Disconnect to remove the stored key. Revoke it in Torn to disable it everywhere. Live readings expire after 15 seconds. Stale plans, changed limits and tab switches require a fresh review. If an attempt cannot be confirmed within 15 seconds, check the result in Torn before planning again. The tracker never retries a train by itself.
+```sh
+node --check stat-build-tracker.user.js
+node tests/tracker.cjs
+```
 
-#### Happy-jump reminder
-The recommended stat gets a regular-training reminder at 400,000 base points by default. Choose 800,000 for eDVD jumps with the 10-star Adult Novelties perk, or turn the reminder off. These are approximate community guidelines. Your browser remembers the setting.
+The [tests](tests/tracker.cjs) simulate the gym and API without a Torn account. Keep the userscript filename and its update URLs stable for existing installations.
 
-#### Guided training
+## Credits and license
 
-The optional lock blocks other stat buttons while a recommendation is active. While awaiting a result, the tracker blocks additional recognized training actions.
+[sLurpiixD](https://github.com/sLurpiixD) develops and maintains this fork, including training recommendations, quantity selection, specialist gym checks, API integration and tests. [kernel_panic (3572165)](https://github.com/kernel-panic-torn/stat-build-tracker) created the original tracker.
 
-#### Stats display
-- Provides current stats right on the gym page.
-- Provides relative percent contribution per stat.
-- Provides target stat percentage based on your selected build.
-- Provides common builds from the Torn forums as defaults.
-- Allows you to create your own custom stat builds to track against.
- 
-#### Storage
-Local storage remembers build choices, custom builds, the lock and reminder preference. Estimates, observed modifiers and pending actions stay in memory until the page reloads. Prepared clicks are never restored.
-
-#### Tests
-
-Run `node tests/tracker.cjs` for planner checks, simulated gym interactions and mocked API responses. No dependencies or game account are required.
- 
-#### Support
-Only tested on Chrome, Edge, and Brave thus far (desktop variants) on a 4k monitor.
-For Edge users, make sure that you have [enabled Developer Mode](https://www.tampermonkey.net/faq.php#Q209).
- 
-
-### Bugs
-Report issues [here](https://github.com/sLurpiixD/stat-build-tracker/issues).
+The [original v0.0.0 and v0.0.1 snapshots](https://github.com/sLurpiixD/stat-build-tracker/tree/f36ff37ce3669038c81e805288f49d2348b6af4e/versions) remain available in Git history. This modified version is distributed under the [GNU GPL v3](LICENSE) without warranty.
