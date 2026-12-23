@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.18
+// @version      0.0.19
 // @description  Track your build, estimate gym gains and prepare a batch for manual confirmation.
 // @author       sLurpiixD
 // @license      GPL-3.0-only
@@ -101,6 +101,16 @@ GM_addStyle(`
   #statsContainer #statsDisplay th:first-child { text-align: left; }
   #statsContainer thead th { color: var(--muted); text-transform: uppercase; font-size: 10px; letter-spacing: .7px; }
   #statsContainer .sb-value { font-weight: normal; color: var(--muted); display: inline-block; margin-left: 8px; }
+  /* Torn themes may set table-cell colors directly, overriding inherited panel text. */
+  #statsContainer #statsDisplay td.sb-current,
+  #statsContainer #statsDisplay td.sb-target,
+  #statsContainer #trackerTerms td {
+    color: #fff !important;
+    -webkit-text-fill-color: currentColor !important;
+    text-shadow: none !important;
+  }
+  #statsContainer #statsDisplay td.sb-current { font-weight: 700; }
+  #statsContainer #statsDisplay td.sb-target { color: #e0ebf6 !important; font-weight: 600; }
   #statsContainer .sb-gap { font-weight: bold; color: var(--lime); }
   #statsContainer .sb-low { color: #ffc27e; }
   #statsContainer .sb-high { color: #91ceff; }
@@ -1203,8 +1213,8 @@ GM_addStyle(`
         <td class="sb-chart" aria-hidden="true">
           <div class="sb-track"><i style="width:${current}%"></i><b style="left:${target}%"></b></div>
         </td>
-        <td>${current.toFixed(2)}%</td>
-        <td>${target}%</td>
+        <td class="sb-current">${current.toFixed(2)}%</td>
+        <td class="sb-target">${target}%</td>
         <td class="sb-gap ${tone}">${sign}${Math.abs(diff).toFixed(2)}</td>
       </tr>`;
     });
