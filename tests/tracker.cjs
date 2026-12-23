@@ -280,3 +280,99 @@ threshold.ids.jpRate.value=5000;
 threshold.refresh();
 check(threshold.ids.jpReport.textContent.includes("Suggested:"), "observed rate allowed past 50M");
 console.log("JP recovery and model boundary checks passed");
+
+const {validBuild, dualBuild, baseGain} = new Function("statNames",
+  source.slice(source.indexOf("  // Planner:"), source.indexOf("  // End planner")) +
+  "return {validBuild, dualBuild, baseGain};")(names);
+const boundary = stats(28.44,35.55,28,8.01);
+check(validBuild(boundary) && dualBuild(boundary), "exact decimal dual ratio");
+check(validBuild(stats(29.05,37.1,27.2,6.65)), "decimal sum");
+check(!validBuild(stats(110,-10,0,0)) && !validBuild(stats(33.333,33.333,33.334,0)), "invalid percentages");
+check(jobPlan(stats(28000,35000,27500,8100),boundary,"strength",dualBuild(boundary),10,8.05,10).suggested===0,"boundary guard");
+check(jobPlan(stats(29195,37500,27000,6000),build,"strength",true,100,8.05,0).suggested===100,"805 / 8.05");
+check(jobPlan(stats(29195,37500,27000,6000),build,"strength",true,100,8.050001,0).suggested===99,"over boundary");
+const growth = x => baseGain(x,5000,7.3,10);
+check(growth(5e7+1)>growth(5e7) && growth(1e9)>growth(5e7) &&
+  growth(1e9)<growth(5e7)*1.5 && growth(1e10)>growth(1e9),"diminishing growth");
+check(run({values:stats(2497,2501,2501,2501),build:stats(25),limits:stats(15),slots:15,
+  gains:stats(25.07),skipAbove:true}).batch===1, "stop when target is reached");
+console.log("Precision and projected gain checks passed");
+
+store.clear();
+let confirmedDelete=false, promptCount=0, alerts=0;
+const ui = browser("Apollo Gym", {
+  window:{listeners:{},addEventListener(k,fn){this.listeners[k]=fn;},
+    confirm(){promptCount++;return confirmedDelete;}},
+  alert(){alerts++}
+});
+const controls2 = ui.ids;
+controls2.addBuildForm.reset=()=>{};
+controls2.addBuildForm.classList={remove(){}};
+function create(name, values) {
+  controls2.buildName.value=name;
+  names.forEach((k,i)=>controls2[k+"Input"].value=values[i]);
+  controls2.createBuild.listeners.click();
+}
+const remove = () => controls2.deleteBuild.listeners.click({isTrusted:true});
+remove();
+check(!promptCount && controls2.deleteBuild.hidden,"preset protected");
+create(" balanced ",[30,38,27,5]);
+create("Invalid",[110,-10,0,0]);
+create("Valid",[29.05,37.1,27.2,6.65]);
+create("VALID",[25,25,25,25]);
+check(alerts===3 && controls2.buildSelector.value==="Valid" && !controls2.deleteBuild.hidden,"custom validation");
+create("Other",[30,38,27,5]);
+ui.press();
+check(controls2.buildPlanTraining.textContent.startsWith("Train "),"prepared before deletion");
+remove();
+check(promptCount===1 && controls2.buildSelector.value==="Other","cancel deletion");
+confirmedDelete=true;
+remove();
+const savedBuilds=JSON.parse(storage.getItem("tornCustomBuilds"));
+check(!savedBuilds.Other && savedBuilds.Valid && controls2.buildSelector.value==="Balanced" &&
+  controls2.deleteBuild.hidden && controls2.buildPlanTraining.textContent==="Plan training","delete one and disarm");
+check(browser().ids.buildSelector.value==="Balanced","saved fallback");
+const prev=submissions;
+ui.press();
+check(submissions===prev,"no stale submission after deletion");
+console.log("Custom build lifecycle passed");
+
+store.clear();
+let fetchRequest;
+const live=browser("17",{GM_getValue:()=>fakeKey,GM_xmlhttpRequest:r=>fetchRequest=r});
+function reply(e) {
+  fetchRequest.onload({status:200,responseText:JSON.stringify({
+    bars:{energy:{current:e},happy:{current:5000}},gym:{id:17,name:"Apollo Gym"}})});
+}
+live.energy["data-energy-current"]="10";
+live.fields.forEach((f,i)=>f.max=i===0?"100":"0");
+live.press();reply(150);
+check(live.ids.buildTrainingStatus.textContent.includes("Energy differs") &&
+  !live.ids.buildPlanTraining.textContent.startsWith("Train "),"energy conflict blocks");
+live.press();
+live.root.dataset.gymId="28";
+reply(10);
+check(live.ids.energySource.textContent.includes("Gym changed"),"gym switched mid-request");
+live.press();reply(10);
+check(live.ids.buildTrainingStatus.textContent.includes("Gym changed"),"stale API gym ID");
+live.root.dataset.gymId="17";
+live.press();reply(10);
+live.energy["data-energy-current"]="0";
+live.press();
+check(submissions===prev,"changed energy before confirm");
+reply(0);
+live.energy["data-energy-current"]="10";
+live.press();reply(10);
+live.press();
+check(submissions===prev+1,"fresh reviewed batch");
+live.items[0].textContent="strength 30045";
+live.refresh();
+check(live.ids.buildPlanTraining.disabled,"stat change alone cannot confirm visible energy");
+live.energy["data-energy-current"]="0";
+live.refresh();
+check(!live.ids.buildPlanTraining.disabled && live.ids.resultNotice.textContent.includes("+45"),"matching energy confirms");
+console.log("Energy and gym conflict checks passed");
+
+const presets = new Function(source.slice(source.indexOf("  const defaultBuilds"), source.indexOf("  const statNames")) +
+  "return defaultBuilds;")();
+check(Object.values(presets).every(validBuild), "every preset totals 100%");

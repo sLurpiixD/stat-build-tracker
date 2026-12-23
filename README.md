@@ -13,9 +13,15 @@ A Tampermonkey userscript by [sLurpiixD](https://github.com/sLurpiixD) that comp
 
 Each batch needs your confirmation. The tracker never queues or retries training. If the result is uncertain, check your stats in Torn before planning again.
 
+## Custom builds
+
+Select **Add build** and use a unique name and percentages from 0 to 100 with up to two decimal places. Select a saved build and press **Delete custom build** beside **Add build** to remove it. Confirming cancels any prepared batch and selects Balanced. Presets cannot be deleted. Version 0.0.17 corrects the 24.68% component of the four Baldr presets to 24.70% so each totals 100%.
+
 ## How recommendations work
 
-The tracker prioritizes stats below their target share and adjusts the split using estimated gains. It uses [gym ratings and the gain formula](https://wiki.torn.com/wiki/Gym), then adjusts its estimates using observed results while the page stays open. Bonuses and variation in actual gains can affect recommendations.
+The tracker prioritizes stats below their target share and adjusts the split using estimated gains. It uses [gym ratings and the gain formula](https://wiki.torn.com/wiki/Gym), then adjusts its estimates only when the observed stat gain coincides with the expected energy drop. Conflicting API and page readings block a plan. A gym change invalidates a pending request.
+
+The planner projects gains one train at a time. For stats below target it stops adding trains once the estimated share reaches or passes the target. A single train can still overshoot. Above 50M it uses an approximate curve fitted to the wiki’s monthly growth examples. For stat value `s`, the model uses `50M + 0.26 × (s − 50M) / ln(s)` as the effective stat. This is a community-data estimate. Bonuses and variation in actual gains can affect recommendations.
 
 - **Specialist gyms** — For targets that satisfy both Isoyama and Frontline ratios, such as 30% STR, 38% DEF, 27% SPD and 5% DEX, the planner checks each ratio you currently meet. It can reduce a batch or suggest another stat. Estimates cannot guarantee continued access.
 - **Training lock** — Blocks other stat buttons while a recommendation is active. Turn it off to train manually.

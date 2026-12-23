@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.16
+// @version      0.0.17
 // @description  Track your build, estimate gym gains and prepare a batch for manual confirmation.
 // @author       sLurpiixD
 // @license      GPL-3.0-only
@@ -21,7 +21,7 @@
 //
 // Original tracker by kernel_panic [3572165].
 // https://github.com/kernel-panic-torn/stat-build-tracker
-// Modified and maintained by sLurpiixD, 2026-12-17.
+// Modified and maintained by sLurpiixD, 2026-12-23.
 // This fork adds build-based training plans, gym checks and optional Torn API access.
 // Distributed under GNU GPL v3, without warranty.
 // https://github.com/sLurpiixD/stat-build-tracker/blob/main/LICENSE
@@ -98,6 +98,8 @@ GM_addStyle(`
   .form-row {
     margin: 5px 0;
   }
+  #deleteBuild[hidden] { display: none !important; }
+  #deleteBuild { background: #772d34; color: white; }
   .add-build-button,
   .form-button {
     background: linear-gradient(to bottom, #000000 0%, #111111 5%, #333333 25%, #444444 50%, #333333 75%, #111111 95%, #000000 100%);
@@ -228,11 +230,11 @@ GM_addStyle(`
     "Baldr's Ratio (Strength/Speed)": {
       strength: 30.86,
       defense: 22.22,
-      speed: 24.68,
+      speed: 24.70,
       dexterity: 22.22,
     },
     "Baldr's Ratio (Speed/Strength)": {
-      strength: 24.68,
+      strength: 24.70,
       defense: 22.22,
       speed: 30.86,
       dexterity: 22.22,
@@ -241,11 +243,11 @@ GM_addStyle(`
       strength: 22.22,
       defense: 30.86,
       speed: 22.22,
-      dexterity: 24.68,
+      dexterity: 24.70,
     },
     "Baldr's Ratio (Dexterity/Defense)": {
       strength: 22.22,
-      defense: 24.68,
+      defense: 24.70,
       speed: 22.22,
       dexterity: 30.86,
     },
@@ -312,15 +314,28 @@ GM_addStyle(`
   }
 
   function baseGain(value, happy, dots, cost) {
-    // Published gym model before personal bonuses. Avoid extrapolating linear growth far past 50M.
     const h = happy + 250;
-    const stat = Math.min(value, 50000000);
+    // Continuous fit to the Torn Wiki Gym monthly examples. The post-50M curve is approximate.
+    const stat = value <= 5e7 ? value : 5e7 + 0.26 * (value - 5e7) / Math.log(value);
     return Math.max(0.01, dots * cost * ((3.480061091e-7 * Math.log(h) +
       3.091619094e-6) * stat + 6.82775184551527e-5 * h - 0.0301431777));
   }
 
   const iso = v => v.defense >= 1.25 * Math.max(v.strength, v.speed, v.dexterity);
   const frontline = v => v.strength + v.speed >= 1.25 * (v.defense + v.dexterity);
+
+  // Build inputs have two decimal places. Test ratios in integer basis points.
+  const basis = value => Math.round(value * 100);
+  function validBuild(build) {
+    return statNames.every(k => Number.isFinite(build?.[k]) && build[k] >= 0 && build[k] <= 100 &&
+      basis(build[k]) / 100 === build[k]) &&
+      statNames.reduce((sum,k) => sum + basis(build[k]), 0) === 10000;
+  }
+
+  function dualBuild(build) {
+    const units = Object.fromEntries(statNames.map(k => [k, basis(build[k])]));
+    return iso(units) && frontline(units);
+  }
 
   // A single-stat gain can only reduce a ratio margin when its coefficient is negative.
   // An unmet rule may improve or stay level, but must not fall further behind.
@@ -346,16 +361,25 @@ GM_addStyle(`
         !Number.isFinite(reserve) || reserve < 0 || reserve >= 100 ||
         points * rate + total > Number.MAX_SAFE_INTEGER) return result;
     const project = n => ({ ...v, [stat]: v[stat] + rate * n });
-    const max = Math.min(points, Math.floor(headroom / rate));
-    const suggested = Math.min(points, Math.floor(budget * (1 - reserve / 100) / rate));
+    // Recover an exact whole-point boundary lost to binary division (805 / 8.05).
+    function wholePoints(room) {
+      if (room === Infinity) return points;
+      const n = Math.min(points, Math.floor(room / rate));
+      const fits = count => count * rate <= room + Number.EPSILON * room * 4;
+      if (n < points && fits(n + 1)) return n + 1;
+      return fits(n) ? n : Math.max(0, n - 1);
+    }
+    const max = wholePoints(headroom);
+    const suggested = wholePoints(budget * (1 - reserve / 100));
     return { ...result, max, suggested, after: project(suggested), all: project(points) };
   }
 
-  function planTraining({ values, build, limits, gains, slots, protect, bounds = gains }) {
+  function planTraining({ values, build, limits, gains, slots, protect, bounds = gains, skipAbove = false, gainAt = null }) {
     const total = statNames.reduce((sum, k) => sum + values[k], 0);
     const gap = k => build[k] - (total ? values[k] / total * 100 : 0);
     const ranked = statNames.filter(k => build[k] > 0).sort((a,b) => gap(b) - gap(a));
-    const names = ranked.filter(k => limits[k] > 0);
+    const names = ranked.filter(k => limits[k] > 0 &&
+      (!skipAbove || values[k] * 10000 <= basis(build[k]) * total));
     const hint = ranked.length && !names.includes(ranked[0]) && gap(ranked[0]) > 0
       ? " Switch gyms to train " + ranked[0] + ", the largest shortfall." : "";
     if (!Number.isSafeInteger(slots) || slots < 1) return { message: "No whole train fits the energy remaining." };
@@ -368,12 +392,21 @@ GM_addStyle(`
       (0.75 + 0.25 * gains[k] / peak);
     const counts = Object.fromEntries(names.map(k => [k, 0]));
     const projected = { ...values };
+    const additions = Object.fromEntries(names.map(k => [k, 0]));
+    const step = (k, upper) => gainAt ?
+      gainAt(k, upper ? projected[k] : values[k] + additions[k], upper) :
+      (upper ? bounds[k] : gains[k]);
     let limited = false;
     // Never rely on a future batch to offset another batch crossing a cutoff.
     function fits(k) {
       if (counts[k] >= limits[k]) return false;
+      // Only this stat will be submitted. Never depend on later batches to dilute its share.
+      if (counts[k] && (skipAbove || values[k] * 10000 < basis(build[k]) * total)) {
+        const added = additions[k];
+        if ((values[k] + added) * 10000 >= basis(build[k]) * (total + added)) return false;
+      }
       if (!protect || !qualified) return true;
-      const after = { ...projected, [k]: projected[k] + bounds[k] };
+      const after = { ...projected, [k]: projected[k] + step(k, true) };
       const ok = (!iso(values) || iso({ ...after, defense: values.defense })) &&
         (!frontline(values) || frontline({ ...after, strength: values.strength, speed: values.speed }));
       if (!ok) limited = true;
@@ -390,11 +423,12 @@ GM_addStyle(`
           weight(a) / (counts[a] + 0.5) ? b : a);
       }
       counts[pick]++;
-      projected[pick] += bounds[pick];
+      projected[pick] += step(pick, true);
+      additions[pick] += step(pick, false);
     }
     const stat = names.find(k => counts[k]);
     if (!stat) return { message: "No estimated batch preserves the specialist cutoffs." + hint };
-    return { stat, batch: counts[stat], counts, hint: (limited ? " Specialist cutoff applied." : "") + hint };
+    return { stat, batch: counts[stat], gain: additions[stat], counts, hint: (limited ? " Specialist cutoff applied." : "") + hint };
   }
   // End planner.
   const id = name => document.getElementById(name);
@@ -420,12 +454,18 @@ GM_addStyle(`
     apiError = "";
     const token = requestId;
     const root = observedRoot;
+    const requestedGym = gymContext().identity;
     const started = performance.now();
     refreshStats();
     function finish(response) {
       if (token !== requestId || !reading) return;
       reading = false;
       if (!focused() || root !== observedRoot || !root?.isConnected || pending) return;
+      if (gymContext().identity !== requestedGym) {
+        apiError = "Gym changed. Press Plan training again.";
+        refreshStats();
+        return;
+      }
       let data;
       try { data = JSON.parse(response?.responseText); } catch { /* timeout or invalid JSON */ }
       const value = data?.bars?.energy?.current;
@@ -436,7 +476,7 @@ GM_addStyle(`
         return;
       }
       snapshot = { energy: value, at: started, happy: data?.bars?.happy?.current,
-        gym: data?.gym?.name || "" };
+        gym: data?.gym?.name || "", gymId: String(data?.gym?.id ?? ""), requestedGym };
       refreshStats();
       if (prepare && latestStats && !pending) {
         lastAction = performance.now();
@@ -471,8 +511,9 @@ GM_addStyle(`
     const nodes = document.querySelectorAll('[data-energy-current], #barEnergy, [class*="bar___"][class*="energy"], [class*="energy" i] [class*="bar-value"], [class*="energy" i] [class*="barValue"], [class*="energy" i] [class*="bar-value"] [class*="value"], [id="energy"] [class*="value"], [aria-label^="Energy:" i]');
     for (const el of nodes) {
       if (!el.getClientRects().length) continue;
-      const raw = el.getAttribute("data-energy-current") || el.getAttribute("aria-valuenow") ||
-        ((el.getAttribute("aria-label") || "") + " " + el.textContent).match(/(?:energy\s*:?\s*|^)\s*([\d,]+)\s*\//i)?.[1];
+      const raw = el.getAttribute("data-energy-current") ||
+        ((el.getAttribute("aria-label") || "") + " " + el.textContent).match(/(?:energy\s*:?\s*|^)\s*([\d,]+)\s*\//i)?.[1] ||
+        (el.getAttribute("aria-valuemax") && el.getAttribute("aria-valuenow"));
       if (raw && /^[\d,]+$/.test(raw)) return Number(raw.replace(/,/g, ""));
     }
     return null;
@@ -480,11 +521,14 @@ GM_addStyle(`
 
   function gymContext() {
     const label = observedRoot.querySelector('[data-active-gym], [class*="gymName"], [class*="gym-name"], [class*="currentGym"] h4, [aria-selected="true"]');
-    const gym = observedRoot.dataset.gymId || label?.dataset.activeGym || label?.textContent.trim() || "";
+    const code = String(observedRoot.dataset.gymId || label?.dataset.activeGym || "");
+    const name = label?.textContent.trim() || "";
+    const gym = lookupGym(name) ? name : code || name;
     const cost = Number(observedRoot.querySelector("[data-energy-per-train]")?.dataset.energyPerTrain ||
       observedRoot.dataset.energyPerTrain ||
       observedRoot.textContent.match(/(\d+)\s*(?:energy|E)\s*(?:per|\/)\s*train\b/i)?.[1]);
-    return { gym, cost: unit(cost) ? cost : null, energy: currentEnergy() };
+    return { gym, gymId: /^\d+$/.test(code) ? code : "", identity: JSON.stringify([code, name, cost]),
+      cost: unit(cost) ? cost : null, energy: currentEnergy() };
   }
 
   const modifiers = new Map();
@@ -495,24 +539,25 @@ GM_addStyle(`
     if (!p) return;
     const changed = statNames.filter(k => stats.values[k] !== p.before[k]);
     const delta = stats.values[p.stat] - p.before[p.stat];
-    const sameGym = ctx.gym === p.pageGym;
-    const confirmed = sameGym && changed.length === 1 && delta > 0 &&
-      (p.live == null || !p.cost || ctx.energy === p.live - p.batch * p.cost);
+    const sameGym = ctx.identity === p.pageGym && observedRoot === p.root;
+    const verifiedSpend = p.live != null && unit(p.cost) && ctx.energy === p.live - p.batch * p.cost;
+    const confirmed = performance.now() - p.started <= 15000 && sameGym && changed.length === 1 && delta > 0 &&
+      (p.live == null || !p.cost || verifiedSpend);
     if (!confirmed && sameGym && performance.now() - p.started < 15000) return;
     clearTimeout(waitTimer);
     pending = null;
-    if (confirmed && p.canLearn) {
+    if (confirmed && verifiedSpend && p.canLearn) {
       const multiplier = delta / (p.batch * p.base);
       if (multiplier >= 0.5 && multiplier <= 3) modifiers.set(p.key, multiplier);
     }
     id("resultNotice").textContent = confirmed ?
-      "Last batch · +" + formatNumber(delta) + " " + p.stat :
+      "Last batch · +" + formatNumber(delta) + " " + p.stat + (verifiedSpend ? "" : " · energy unverified") :
       "Result uncertain. Check your stats before planning again.";
   }
 
   function beginAttempt(plan) {
     invalidateEnergy();
-    pending = { ...plan, before: { ...latestStats.values }, started: performance.now() };
+    pending = { ...plan, root: observedRoot, before: { ...latestStats.values }, started: performance.now() };
     id("resultNotice").textContent = "";
     waitTimer = setTimeout(() => {
       if (pending && focused()) refreshStats();
@@ -524,20 +569,20 @@ GM_addStyle(`
     const row = lookupGym(api?.gym) || lookupGym(ctx.gym);
     const cost = ctx.cost || row?.[1] || null;
     const happy = Number.isFinite(api?.happy) && api.happy >= 0 ? api.happy : null;
-    const base = {}, gains = {}, bounds = {}, keys = {};
-    for (const [i,k] of statNames.entries()) {
-      const dots = row?.[i+2] || 10;
-      keys[k] = [row?.[0] || ctx.gym, cost, k].join("/");
-      base[k] = baseGain(stats.values[k], happy ?? 5000, dots, cost || 50);
+    const base = {}, gains = {}, keys = {};
+    function gainAt(k, value, upper) {
+      const dots = row?.[statNames.indexOf(k)+2] || 10;
+      const model = baseGain(value, happy ?? (upper ? 99999 : 5000), dots, cost || 50);
       const learned = modifiers.get(keys[k]);
-      gains[k] = base[k] * (learned ?? 1);
-      // Allow extra room for unobserved bonuses and variation around the model.
-      const upper = baseGain(stats.values[k], happy ?? 99999, dots, cost || 50);
-      bounds[k] = Math.max(upper * (learned ? Math.max(1.25, learned * 1.15) : 2),
-        stats.values[k] > 50000000 ? baseGain(50000000, happy ?? 99999, dots, cost || 50) *
-          (stats.values[k] / 50000000) * 2 : 0);
+      if (!upper) return model * (learned ?? 1);
+      return model * (learned ? Math.max(1.25, learned * 1.15) : 2);
     }
-    return { row, cost, happy, base, gains, bounds, keys };
+    for (const [i,k] of statNames.entries()) {
+      keys[k] = [row?.[0] || ctx.gym, cost, k].join("/");
+      base[k] = baseGain(stats.values[k], happy ?? 5000, row?.[i+2] || 10, cost || 50);
+      gains[k] = gainAt(k, stats.values[k], false);
+    }
+    return { row, cost, happy, base, gains, gainAt, keys };
   }
 
   function happyJumpTip(stat, values, mode) {
@@ -578,9 +623,13 @@ GM_addStyle(`
   let recommendation = null;
 
   function updateTrainingGuide(stats, build, review = false) {
+    if (!validBuild(build)) return;
     const ctx = gymContext();
     if (review) guided = true;
     finishAttempt(stats, ctx);
+    id("deleteBuild").disabled = !!pending;
+    id("buildSelector").disabled = !!pending;
+    id("createBuild").disabled = !!pending;
     const buttons = new Map();
     const groups = {};
     for (const button of observedRoot.querySelectorAll("button")) {
@@ -590,7 +639,7 @@ GM_addStyle(`
       if (button.getClientRects().length && !button.matches(":disabled, [aria-disabled='true']") &&
           !button.closest("[hidden], [inert]")) (groups[k] ||= []).push(button);
     }
-    const {row, cost, happy, base, gains, bounds, keys} = estimateTraining(stats, ctx);
+    const {row, cost, happy, base, gains, gainAt, keys} = estimateTraining(stats, ctx);
     const energy = apiKey ? freshEnergy() : ctx.energy;
     const waiting = apiKey && energy == null;
     const energyLabel = apiKey ? (reading ? "Checking Torn API…" : apiError ||
@@ -614,27 +663,26 @@ GM_addStyle(`
       if (energy == null && max == null) continue;
       limits[k] = max == null ? slots : Math.min(slots, max);
     }
-    if (id("skipOverTarget").checked) {
-      const total = statNames.reduce((sum, k) => sum + stats.values[k], 0);
-      for (const k of statNames) {
-        if (100 * stats.values[k] > build[k] * total) delete limits[k];
-      }
-    }
-    const protect = iso(build) && frontline(build);
-    const conflict = row && ((ctx.cost && ctx.cost !== row[1]) ||
+    const skipAbove = id("skipOverTarget").checked;
+    const protect = dualBuild(build);
+    const staleGym = apiKey && snapshot && (snapshot.requestedGym !== ctx.identity ||
+      (ctx.gymId && snapshot.gymId && snapshot.gymId !== ctx.gymId));
+    const mismatch = apiKey && !waiting && ctx.energy != null && energy !== ctx.energy;
+    const conflict = staleGym || row && ((ctx.cost && ctx.cost !== row[1]) ||
       (lookupGym(ctx.gym) && lookupGym(ctx.gym)[0] !== row[0]));
     const plan = waiting ? { message: "" } :
       conflict ? { message: "Gym changed. Press Plan training again when the gym finishes loading." } :
+      mismatch ? { message: "Energy differs · gym " + ctx.energy + " E, API " + energy + " E. Wait for them to agree and plan again." } :
       energy === 0 ? { message: "No energy available." } :
       energy == null && !Object.keys(limits).length ? { message: "Connect Torn API to read your energy." } :
       !cost && !slots ? { message: "Could not verify this gym's cost. Refresh the gym." } :
-      planTraining({ values: stats.values, build, limits, gains, bounds, slots, protect });
+      planTraining({ values: stats.values, build, limits, gains, gainAt, slots, protect, skipAbove });
     const next = plan.stat, batch = plan.batch;
     const field = fields[next], button = groups[next]?.[0];
-    const signature = JSON.stringify([id("buildSelector").value, build, ctx, row?.[0], happy, energy, limits,
+    const signature = JSON.stringify([id("buildSelector").value, build, skipAbove, ctx, row?.[0], happy, energy, limits,
       stats.values, next, batch, field?.max, field?.min, field?.step]);
     recommendation = next && !pending ? { stat: next, batch, signature, button, field,
-      cost, live: apiKey ? null : ctx.energy, pageGym: ctx.gym, key: keys[next],
+      cost, live: ctx.energy, pageGym: ctx.identity, key: keys[next],
       base: base[next], canLearn: !!row && happy != null && !!cost } : null;
     if (preparedTrain && (!recommendation || preparedTrain.signature !== signature ||
         preparedTrain.button !== button || preparedTrain.field !== field || field.value !== String(batch) ||
@@ -659,7 +707,7 @@ GM_addStyle(`
       status.textContent = plan.message;
     } else {
       status.textContent = "Train " + next + " ×" + batch + (cost ? " (" + batch * cost + " E)" : "") +
-        (row && happy != null ? " · estimated +" + formatNumber(gains[next] * batch) : " · approximate") +
+        (row && happy != null ? " · estimated +" + formatNumber(plan.gain) + (stats.values[next] > 5e7 ? " (50M+ model)" : "") : " · approximate") +
         " · " + stats[next + "Percentage"] + "% now / " + build[next] + "% target" + plan.hint;
     }
   }
@@ -792,7 +840,7 @@ GM_addStyle(`
     gymObserver.disconnect();
     clearTrainingMarks(observedRoot);
     reviewedPlan = null;
-    resetTrainButton();
+    invalidateEnergy();
     observedRoot = root;
     if (root) gymObserver.observe(root, {
       childList: true, subtree: true, characterData: true,
@@ -811,12 +859,13 @@ GM_addStyle(`
   function loadBuilds() {
     const storedBuilds =
       JSON.parse(localStorage.getItem(localStorageKey)) || {};
-    return { ...defaultBuilds, ...storedBuilds };
+    return { ...defaultBuilds, ...Object.fromEntries(Object.entries(storedBuilds)
+      .filter(([name]) => !Object.hasOwn(defaultBuilds, name))) };
   }
  
   function saveBuilds(builds) {
     const customBuilds = Object.fromEntries(
-      Object.entries(builds).filter(([key]) => !(key in defaultBuilds))
+      Object.entries(builds).filter(([key]) => !Object.hasOwn(defaultBuilds, key))
     );
     localStorage.setItem(localStorageKey, JSON.stringify(customBuilds));
   }
@@ -899,12 +948,13 @@ GM_addStyle(`
               <small>Ratio checks only. Verify unlocks and stars in Torn. Gains vary. Recheck after small batches. Manual redemption only.</small>
             </details>
             <button class="add-build-button" id="showAddBuildForm">ADD BUILD</button>
+            <button type="button" class="add-build-button" id="deleteBuild" hidden>Delete custom build</button>
             <form class="add-build-form" id="addBuildForm">
                 <div class="form-row"><input type="text" id="buildName" placeholder="Build Name" required /></div>
-                <div class="form-row"><input type="number" id="strengthInput" placeholder="Strength %" step="0.01" required /></div>
-                <div class="form-row"><input type="number" id="defenseInput" placeholder="Defense %" step="0.01" required /></div>
-                <div class="form-row"><input type="number" id="speedInput" placeholder="Speed %" step="0.01" required /></div>
-                <div class="form-row"><input type="number" id="dexterityInput" placeholder="Dexterity %" step="0.01" required /></div>
+                <div class="form-row"><input type="number" id="strengthInput" placeholder="Strength %" min="0" max="100" step="0.01" required /></div>
+                <div class="form-row"><input type="number" id="defenseInput" placeholder="Defense %" min="0" max="100" step="0.01" required /></div>
+                <div class="form-row"><input type="number" id="speedInput" placeholder="Speed %" min="0" max="100" step="0.01" required /></div>
+                <div class="form-row"><input type="number" id="dexterityInput" placeholder="Dexterity %" min="0" max="100" step="0.01" required /></div>
                 <button type="button" class="form-button" id="createBuild">CREATE</button>
                 <button type="button" class="form-button discard" id="discardBuild">DISCARD</button>
             </form>
@@ -913,18 +963,20 @@ GM_addStyle(`
       gymRoot.parentElement.insertBefore(container, gymRoot.nextSibling);
  
       updateBuildDropdown(document.getElementById("buildSelector"), builds);
-      setupEventListeners(builds);
+      setupEventListeners();
     }
  
     const buildSelector = document.getElementById("buildSelector");
     container.hidden = false;
     if (gymRoot.nextElementSibling !== container) gymRoot.after(container);
+    const optionsKey = JSON.stringify(Object.keys(builds));
+    if (buildSelector.dataset.builds !== optionsKey) updateBuildDropdown(buildSelector, builds);
     const saved = loadSelectedBuild();
     buildSelector.value = Object.hasOwn(builds, saved) ? saved : "Balanced";
  
     updateStatsDisplay(stats, buildSelector.value, builds);
   }
-  function setupEventListeners(builds) {
+  function setupEventListeners() {
     const buildSelector = document.getElementById("buildSelector");
  
     id("jpPanel").addEventListener("input", event => {
@@ -932,10 +984,10 @@ GM_addStyle(`
         id("jpRate").value = "";
         id("jpPoints").value = "";
       }
-      if (latestStats) showJobPlan(latestStats.values, builds[buildSelector.value]);
+      if (latestStats) showJobPlan(latestStats.values, loadBuilds()[buildSelector.value]);
     });
     const redraw = () => {
-      if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value]);
+      if (latestStats) updateTrainingGuide(latestStats, loadBuilds()[buildSelector.value]);
     };
     id("energyConnect").addEventListener("click", event => {
       if (!event.isTrusted || pending || reading) return;
@@ -1016,12 +1068,30 @@ GM_addStyle(`
     toggle.addEventListener("change", () => {
       lockEnabled = toggle.checked;
       localStorage.setItem(lockKey, lockEnabled ? "on" : "off");
-      if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value]);
+      if (latestStats) updateTrainingGuide(latestStats, loadBuilds()[buildSelector.value]);
+    });
+
+    id("deleteBuild").addEventListener("click", event => {
+      const name = buildSelector.value;
+      const builds = loadBuilds();
+      if (!event.isTrusted || pending || Object.hasOwn(defaultBuilds, name) || !Object.hasOwn(builds, name)) return;
+      if (!window.confirm('Delete custom build “' + name + '”? This switches to Balanced.')) return;
+      invalidateEnergy();
+      guided = false;
+      recommendation = reviewedPlan = null;
+      delete builds[name];
+      saveBuilds(builds);
+      saveSelectedBuild("Balanced");
+      updateBuildDropdown(buildSelector, builds);
+      buildSelector.value = "Balanced";
+      if (latestStats) updateStatsDisplay(latestStats, "Balanced", builds);
+      id("resultNotice").textContent = "Deleted " + name + ". Balanced selected.";
     });
 
     buildSelector.addEventListener("change", (e) => {
+      invalidateEnergy();
       saveSelectedBuild(e.target.value);
-      if (latestStats) updateStatsDisplay(latestStats, e.target.value, builds);
+      if (latestStats) updateStatsDisplay(latestStats, e.target.value, loadBuilds());
     });
  
     document
@@ -1039,21 +1109,23 @@ GM_addStyle(`
       };
  
       const buildName = document.getElementById("buildName").value.trim();
-      const totalPercentage = Object.values(newBuild).reduce(
-        (sum, val) => sum + val,
-        0
-      );
- 
+      const builds = loadBuilds();
       if (!buildName) {
         alert("Your new build must have a name");
         return;
       }
  
-      if (totalPercentage !== 100) {
-        alert("The total percentage of all stats must equal 100%.");
+      if (Object.keys(builds).some(k => k.trim().toLowerCase() === buildName.toLowerCase()) ||
+          Object.hasOwn(Object.prototype, buildName)) {
+        alert("Choose a unique build name. Existing builds cannot be overwritten.");
+        return;
+      }
+      if (!validBuild(newBuild)) {
+        alert("Use 0–100% per stat, up to two decimal places, totaling exactly 100%.");
         return;
       }
  
+      invalidateEnergy();
       builds[buildName] = newBuild;
       saveBuilds(builds);
       updateBuildDropdown(buildSelector, builds);
@@ -1074,10 +1146,12 @@ GM_addStyle(`
   }
  
   function updateBuildDropdown(selector, builds) {
+    selector.dataset.builds = JSON.stringify(Object.keys(builds));
     selector.replaceChildren(...Object.keys(builds).map(name => new Option(name, name)));
   }
  
   function showJobPlan(v, build) {
+    if (!validBuild(build)) return;
     const source = id("jpSource").value || "mine";
     const tv = source === "tv";
     id("jpCustom").hidden = source !== "custom";
@@ -1099,7 +1173,7 @@ GM_addStyle(`
     const stat = { mine: "defense", furniture: "strength", fitness: "strength",
       logistics: "speed", custom: id("jpStat").value }[source];
     const guard = id("jpGuard").value || "auto";
-    const protect = guard === "on" || (guard === "auto" && iso(build) && frontline(build));
+    const protect = guard === "on" || (guard === "auto" && dualBuild(build));
     const points = id("jpPoints").valueAsNumber;
     let rate = id("jpRate").valueAsNumber;
     const input = id("jpRate");
@@ -1140,7 +1214,19 @@ GM_addStyle(`
   }
 
   function updateStatsDisplay(stats, build, builds) {
+    id("deleteBuild").hidden = Object.hasOwn(defaultBuilds, build);
     const targetStats = builds[build];
+    if (!validBuild(targetStats)) {
+      id("deleteBuild").disabled = false;
+      id("buildPlanTraining").disabled = true;
+      invalidateEnergy();
+      recommendation = reviewedPlan = null;
+      clearTrainingMarks(observedRoot);
+      id("statsDisplay").textContent = "Invalid saved percentages. Delete this build or choose another.";
+      id("jpReport").textContent = "";
+      id("buildTrainingStatus").textContent = "";
+      return;
+    }
     updateTrainingGuide(stats, targetStats);
     showJobPlan(stats.values, targetStats);
     const statsDisplay = document.getElementById("statsDisplay");
@@ -1218,9 +1304,9 @@ GM_addStyle(`
   new MutationObserver(records => {
     if (!focused()) return;
     if (observedRoot !== document.getElementById("gymroot")) bindGym();
-    else if (pending && records.some(r => !id("statsContainer")?.contains(r.target) &&
+    else if ((pending || preparedTrain) && records.some(r => !id("statsContainer")?.contains(r.target) &&
         !observedRoot?.contains(r.target))) {
-      if (currentEnergy() !== pending.live) refreshStats();
+      if (currentEnergy() !== (pending || recommendation)?.live) refreshStats();
     }
   }).observe(document.documentElement, { childList: true, subtree: true, characterData: true,
     attributeFilter: ["aria-valuenow", "data-energy-current"] });
