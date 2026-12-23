@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.15
+// @version      0.0.16
 // @description  Track your build, estimate gym gains and prepare a batch for manual confirmation.
 // @author       sLurpiixD
 // @license      GPL-3.0-only
@@ -192,6 +192,13 @@ GM_addStyle(`
   #trackerTerms { max-width: 36rem; margin: 12px auto; padding: 10px; background: #222; color: #fff; }
   #trackerTerms table { width: 100%; border-collapse: collapse; text-align: left; }
   #trackerTerms th, #trackerTerms td { padding: 6px; border-bottom: 1px solid #555; white-space: normal; }
+  #jpPanel { margin: 10px 0; padding: 8px; text-align: left; border: 1px solid #7777; border-radius: 6px; }
+  #jpPanel summary { cursor: pointer; font-weight: bold; }
+  #jpPanel label:not([hidden]) { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; margin-top: 8px; }
+  #jpPanel input { width: 90px; }
+  #jpPanel select { max-width: 100%; }
+  #jpPanel [hidden] { display: none !important; }
+  #jpReport { white-space: pre-line; line-height: 1.5; margin: 8px 0; }
   #trackerTerms th { width: 32%; vertical-align: top; }
 `);
  
@@ -204,6 +211,7 @@ GM_addStyle(`
  
   const defaultBuilds = {
     "Isoyama + Frontline (30/38/27/5)": { strength: 30, defense: 38, speed: 27, dexterity: 5 },
+    "Isoyama + Frontline (29/37/27/7)": { strength: 29, defense: 37, speed: 27, dexterity: 7 },
     Balanced: { strength: 25.0, defense: 25.0, speed: 25.0, dexterity: 25.0 },
     "Hank's Ratio (High Defense/Low Dexterity)": {
       strength: 27.78,
@@ -313,6 +321,33 @@ GM_addStyle(`
 
   const iso = v => v.defense >= 1.25 * Math.max(v.strength, v.speed, v.dexterity);
   const frontline = v => v.strength + v.speed >= 1.25 * (v.defense + v.dexterity);
+
+  // A single-stat gain can only reduce a ratio margin when its coefficient is negative.
+  // An unmet rule may improve or stay level, but must not fall further behind.
+  function jobPlan(v, build, stat, protect, points, rate, reserve) {
+    const total = statNames.reduce((sum, k) => sum + v[k], 0);
+    if (!total || !statNames.includes(stat)) return null;
+    const offense = v.strength + v.speed;
+    const defense = v.defense + v.dexterity;
+    const caps = {
+      strength: v.defense / 1.25 - v.strength,
+      speed: v.defense / 1.25 - v.speed,
+      defense: offense / 1.25 - defense,
+      dexterity: Math.min(offense / 1.25 - defense, v.defense / 1.25 - v.dexterity)
+    };
+    const headroom = Math.max(0, caps[stat]);
+    const pct = build[stat];
+    const target = pct === 100 ? Infinity : Math.max(0, (pct * total - 100 * v[stat]) / (100 - pct));
+    const budget = Math.min(target, protect ? headroom : Infinity);
+    const result = { headroom, target, budget };
+    if (!Number.isSafeInteger(points) || points < 0 || !Number.isFinite(rate) || rate <= 0 ||
+        !Number.isFinite(reserve) || reserve < 0 || reserve >= 100 ||
+        points * rate + total > Number.MAX_SAFE_INTEGER) return result;
+    const project = n => ({ ...v, [stat]: v[stat] + rate * n });
+    const max = Math.min(points, Math.floor(headroom / rate));
+    const suggested = Math.min(points, Math.floor(budget * (1 - reserve / 100) / rate));
+    return { ...result, max, suggested, after: project(suggested), all: project(points) };
+  }
 
   function planTraining({ values, build, limits, gains, slots, protect, bounds = gains }) {
     const total = statNames.reduce((sum, k) => sum + values[k], 0);
@@ -577,6 +612,12 @@ GM_addStyle(`
       if (energy == null && max == null) continue;
       limits[k] = max == null ? slots : Math.min(slots, max);
     }
+    if (id("skipOverTarget").checked) {
+      const total = statNames.reduce((sum, k) => sum + stats.values[k], 0);
+      for (const k of statNames) {
+        if (100 * stats.values[k] > build[k] * total) delete limits[k];
+      }
+    }
     const protect = iso(build) && frontline(build);
     const conflict = row && ((ctx.cost && ctx.cost !== row[1]) ||
       (lookupGym(ctx.gym) && lookupGym(ctx.gym)[0] !== row[0]));
@@ -810,6 +851,7 @@ GM_addStyle(`
             <p id="happyJumpTip" hidden></p>
             <label>Happy-jump reminder <select id="jumpGuideline"><option value="standard">Standard · 400k per stat</option><option value="dvd">10★ Adult Novelties + eDVD · 800k per stat</option><option value="off">Off</option></select></label>
             <label><input type="checkbox" id="buildTrainingLock"> Lock other Train buttons</label>
+            <label><input type="checkbox" id="skipOverTarget"> Skip stats above target when planning</label>
             <small id="resultNotice" role="status"></small>
             <p id="energySource" role="status"></p>
             <button type="button" id="energyConnect">Connect Torn API</button>
@@ -829,6 +871,31 @@ GM_addStyle(`
               <button type="button" id="trackerCancelKey">Cancel</button>
             </section>
             <div id="statsDisplay"></div>
+            <details id="jpPanel">
+              <summary>Job points · preview stat gains</summary>
+              <label>Special <select id="jpSource">
+                <option value="mine">Mining Corporation · 5★ Rock Salt · DEF</option>
+                <option value="furniture">Furniture Store · 3★ Heavy Lifting · STR</option>
+                <option value="fitness">Fitness Center · 5★ Roid Rage · STR</option>
+                <option value="logistics">Logistics Management · 1★ Efficiency · SPD</option>
+                <option value="tv">Television Network · 10★ Press Pass</option>
+                <option value="custom">Other single-stat reward</option>
+              </select></label>
+              <label id="jpCustom" hidden>Stat <select id="jpStat">
+                <option value="strength">Strength</option><option value="defense">Defense</option>
+                <option value="speed">Speed</option><option value="dexterity">Dexterity</option>
+              </select></label>
+              <div id="jpFixed">
+                <label>Available JP <input id="jpPoints" type="number" min="0" step="1"></label>
+                <label>Observed gain per JP <input id="jpRate" type="number" min="0" step="any"></label>
+                <label>Reserve % of gain limit <input id="jpReserve" type="number" min="0" max="99" value="10"></label>
+                <label>Ratio guard <select id="jpGuard"><option value="auto">Auto · dual builds</option>
+                  <option value="on">Isoyama + Frontline</option><option value="off">Target only</option>
+                </select></label>
+              </div>
+              <div id="jpReport" role="status"></div>
+              <small>Ratio checks only. Verify unlocks and stars in Torn. Gains vary. Recheck after small batches. Manual redemption only.</small>
+            </details>
             <button class="add-build-button" id="showAddBuildForm">ADD BUILD</button>
             <form class="add-build-form" id="addBuildForm">
                 <div class="form-row"><input type="text" id="buildName" placeholder="Build Name" required /></div>
@@ -858,6 +925,13 @@ GM_addStyle(`
   function setupEventListeners(builds) {
     const buildSelector = document.getElementById("buildSelector");
  
+    id("jpPanel").addEventListener("input", event => {
+      if (["jpSource", "jpStat"].includes(event.target.id)) {
+        id("jpRate").value = "";
+        id("jpPoints").value = "";
+      }
+      if (latestStats) showJobPlan(latestStats.values, builds[buildSelector.value]);
+    });
     const redraw = () => {
       if (latestStats) updateTrainingGuide(latestStats, builds[buildSelector.value]);
     };
@@ -920,6 +994,12 @@ GM_addStyle(`
     });
     id("buildPlanTraining").addEventListener("keydown", e => {
       if (e.repeat) e.preventDefault();
+    });
+    const skip = id("skipOverTarget");
+    skip.checked = localStorage.getItem("trackerSkipOverTarget") === "1";
+    skip.addEventListener("change", () => {
+      localStorage.setItem("trackerSkipOverTarget", skip.checked ? "1" : "0");
+      redraw();
     });
     const guideline = id("jumpGuideline");
     guideline.value = localStorage.getItem("tornHappyJumpGuideline") || "standard";
@@ -995,9 +1075,68 @@ GM_addStyle(`
     selector.replaceChildren(...Object.keys(builds).map(name => new Option(name, name)));
   }
  
+  function showJobPlan(v, build) {
+    const source = id("jpSource").value || "mine";
+    const tv = source === "tv";
+    id("jpCustom").hidden = source !== "custom";
+    id("jpFixed").hidden = tv;
+    const fmt = n => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+    const ratios = x => {
+      const gap = 1.25 * (x.defense + x.dexterity) - x.strength - x.speed;
+      const need = 1.25 * Math.max(x.strength, x.speed, x.dexterity) - x.defense;
+      return "Frontline " + (frontline(x) ? "✓" : "needs +" + fmt(Math.ceil(gap)) + " STR + SPD combined") +
+        " · Isoyama " + (iso(x) ? "✓" : "needs +" + fmt(Math.ceil(need)) + " DEF");
+    };
+    const lines = ["Now · " + ratios(v)];
+    const report = () => { id("jpReport").textContent = lines.join("\n"); };
+    if (tv) {
+      lines.push("25 JP per pass. Random reward. If a stat gains 0.25%, one pass could produce:");
+      for (const k of statNames) lines.push(k + " · " + ratios({ ...v, [k]: v[k] * 1.0025 }));
+      return report();
+    }
+    const stat = { mine: "defense", furniture: "strength", fitness: "strength",
+      logistics: "speed", custom: id("jpStat").value }[source];
+    const guard = id("jpGuard").value || "auto";
+    const protect = guard === "on" || (guard === "auto" && iso(build) && frontline(build));
+    const points = id("jpPoints").valueAsNumber;
+    let rate = id("jpRate").valueAsNumber;
+    const input = id("jpRate");
+    input.placeholder = "Required";
+    if (source !== "custom" && !input.value && !input.validity?.badInput && v[stat] <= 50000000) {
+      const row = lookupGym(gymContext().gym);
+      const dots = row?.[statNames.indexOf(stat) + 2];
+      if (dots > 0) {
+        rate = baseGain(v[stat], 5000, dots, 4.5);
+        input.placeholder = "~" + fmt(rate);
+        lines.push("Rough estimate: " + fmt(rate) + " per JP · " + row[0] +
+          " · 4.5 E at 5,000 happy before bonuses. Enter a measured rate to refine.");
+      }
+    }
+    const p = jobPlan(v, build, stat, protect, points, rate, id("jpReserve").valueAsNumber);
+    if (!p) return report();
+    lines.push("Dual ratio guard " + (protect ? "ON" : "OFF · target only") +
+      " · " + stat + " room before losing a ratio or widening a gap: " + fmt(Math.floor(p.headroom)));
+    if (p.budget === 0) lines.push("Hold JP · " + (protect && !p.headroom ? "ratio limit reached." : "already at or above target."));
+    if (!p.after) {
+      lines.push("Enter whole JP, a positive gain per JP and a reserve below 100% for estimates.");
+      return report();
+    }
+    lines.push("Estimated ratio limit from balance: " + fmt(p.max) + " JP");
+    lines.push("Suggested: " + fmt(p.suggested) + " JP (+" + fmt(p.suggested * rate) +
+      " " + stat + ") · keep " + fmt(points - p.suggested) + " JP");
+    const distribution = x => {
+      const sum = statNames.reduce((a,k) => a + x[k], 0);
+      return statNames.map(k => (100 * x[k] / sum).toFixed(2)).join(" / ");
+    };
+    lines.push("STR / DEF / SPD / DEX (%)", distribution(p.after), ratios(p.after));
+    if (points !== p.suggested) lines.push("If spending all · " + distribution(p.all), ratios(p.all));
+    report();
+  }
+
   function updateStatsDisplay(stats, build, builds) {
     const targetStats = builds[build];
     updateTrainingGuide(stats, targetStats);
+    showJobPlan(stats.values, targetStats);
     const statsDisplay = document.getElementById("statsDisplay");
  
     const rows = [
