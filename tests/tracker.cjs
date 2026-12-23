@@ -219,3 +219,64 @@ controls.trackerCancelKey.listeners.click();
 controls.trackerEnterKey.listeners.click({isTrusted:true});
 check(controls.trackerTerms.hidden && prompts === 1, "cancel hides terms and blocks entry");
 console.log("API disclosure checks passed");
+
+const jobPlan = new Function("statNames", source.slice(source.indexOf("  // Planner:"), source.indexOf("  // End planner")) +
+  "return jobPlan;")(names);
+const dual = stats(29,37,27,7);
+const checkJP = (v, k, rate=1, points=500000, reserve=0, protect=true) =>
+  jobPlan(v, dual, k, protect, points, rate, reserve);
+const recovering = stats(600,780,550,260);
+const exact = stats(2900000,3700000,2700000,700000);
+names.forEach((k,i) => {
+  check(checkJP(exact,k).max === [60000,80000,260000,80000][i], k+" cap");
+  check(checkJP(exact,k).suggested === 0, "exact target");
+  check(checkJP(recovering,k).max === [24,0,74,0][i], k+" recovery");
+});
+check(checkJP(recovering,"defense",1,50,10,false).suggested > 0, "target only");
+check(checkJP(recovering,"strength",1.5,50,10).suggested === 14, "fractional with reserve");
+check(checkJP(recovering,"speed",1,3).suggested === 3, "available points");
+check(!checkJP(exact,"defense",0).after && !checkJP(exact,"speed",1,2.5).after, "invalid input");
+const beforeJP = submissions;
+const jp = browser().ids;
+jp.jpSource.value = "mine";
+jp.jpReserve.value = 10;
+jp.jpPanel.listeners.input({target:jp.jpPoints});
+check(jp.jpReport.textContent.includes("Rough estimate"), "known gym estimate");
+jp.jpRate.value = 100;
+jp.jpPoints.value = 100;
+const editJP = target => jp.jpPanel.listeners.input({target});
+editJP(jp.jpRate);
+check(jp.jpReport.textContent.includes("If spending all"), "spend-all preview");
+jp.jpSource.value = "tv";
+editJP({id:"jpSource"});
+check(jp.jpRate.value === "" && jp.jpReport.textContent.includes("dexterity ·"), "random stat preview");
+jp.skipOverTarget.checked = true;
+jp.skipOverTarget.listeners.change();
+check(submissions === beforeJP && jp.jpFixed.hidden, "preview stays local");
+const onlyHigh = browser();
+onlyHigh.fields.forEach((f,i) => f.max = i === 1 ? "10" : "0");
+onlyHigh.ids.buildSelector.value = "Balanced";
+onlyHigh.ids.skipOverTarget.checked = true;
+onlyHigh.ids.skipOverTarget.listeners.change();
+check(!onlyHigh.ids.buildTrainingStatus.textContent.startsWith("Train defense"), "skip available above-target stat");
+onlyHigh.ids.skipOverTarget.checked = false;
+onlyHigh.ids.skipOverTarget.listeners.change();
+check(onlyHigh.ids.buildTrainingStatus.textContent.startsWith("Train defense"), "allow above-target stat when off");
+console.log("Job point checks passed");
+
+const behindIso = stats(400,500,700,100);
+const catchUp = checkJP(behindIso,"strength",1,500,10);
+check(catchUp.max === 300 && catchUp.suggested === 117, "catch up to the leading stat without widening the Isoyama gap");
+check(checkJP(behindIso,"speed").max === 0, "do not increase the leading stat during recovery");
+const threshold = browser("George's");
+threshold.items.forEach((item,i) => item.textContent = names[i]+" "+[39000000,50000000,39000000,8000000][i]);
+threshold.ids.jpSource.value="mine";
+threshold.ids.jpReserve.value=10;
+threshold.ids.jpPoints.value=100;
+threshold.refresh();
+check(threshold.ids.jpReport.textContent.includes("above 50M") &&
+  !threshold.ids.jpReport.textContent.includes("Suggested:"), "fallback stops at 50M");
+threshold.ids.jpRate.value=5000;
+threshold.refresh();
+check(threshold.ids.jpReport.textContent.includes("Suggested:"), "observed rate allowed past 50M");
+console.log("JP recovery and model boundary checks passed");

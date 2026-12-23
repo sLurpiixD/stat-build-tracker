@@ -21,6 +21,16 @@ The tracker prioritizes stats below their target share and adjusts the split usi
 - **Training lock** — Blocks other stat buttons while a recommendation is active. Turn it off to train manually.
 - **Happy-jump reminder** — Uses a per-stat guideline of 400,000 by default. Choose 800,000 for eDVD jumps with the 10-star Adult Novelties perk, or turn it off.
 
+## Job points
+
+Open **Job points · preview stat gains** under your stats. Select a company special and enter your available JP. The planner uses your selected build and current base stats. The 29/37/27/7 preset is available alongside 30/38/27/5.
+
+- Mining Corporation, Furniture Store, Fitness Center and Logistics Management use the [wiki's approximate 4.5 E per point](https://wiki.torn.com/wiki/Battle_Stats). The fallback is a gym-model estimate at 5,000 happiness without bonuses, not a verified company formula. Unknown gyms, unsupported stats, current or projected values above 50M and custom rewards need an observed rate. Divide the actual stat increase by JP spent. Recheck after small batches or changing gyms.
+- Auto guards both ratios for builds that meet both [specialist thresholds](https://wiki.torn.com/wiki/Gym). You can force both checks or choose target only. The ratio limit preserves passing checks and avoids widening an existing shortfall. The suggestion also stops at the target share, accounts for the new total and reserves 10% of the limiting gain by default. The reserve is adjustable. Check company stars and gym unlocks in Torn.
+- The [Television Network Press Pass](https://wiki.torn.com/wiki/Press_Pass) preview shows each possible stat outcome for one pass. A stat reward is not guaranteed.
+- Previews never spend points, change a training batch or request API data. Changing source or stat clears the balance and rate. After redeeming manually, refresh the gym and update your balance.
+- Enable **Skip stats above target when planning** to exclude currently overweight stats from the next gym plan. This preference persists across builds. Turn it off to allow those stats again.
+
 ## Optional Torn API
 
 For automatic energy, happiness and gym detection, select **Connect Torn API**, review the disclosure and choose **Enter API key**. Use a dedicated [Minimal Access key](https://www.torn.com/preferences.php#tab=api). Without a key, the tracker relies on visible gym data and may suggest smaller batches.
