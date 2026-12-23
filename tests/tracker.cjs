@@ -263,3 +263,20 @@ onlyHigh.ids.skipOverTarget.checked = false;
 onlyHigh.ids.skipOverTarget.listeners.change();
 check(onlyHigh.ids.buildTrainingStatus.textContent.startsWith("Train defense"), "allow above-target stat when off");
 console.log("Job point checks passed");
+
+const behindIso = stats(400,500,700,100);
+const catchUp = checkJP(behindIso,"strength",1,500,10);
+check(catchUp.max === 300 && catchUp.suggested === 117, "catch up to the leading stat without widening the Isoyama gap");
+check(checkJP(behindIso,"speed").max === 0, "do not increase the leading stat during recovery");
+const threshold = browser("George's");
+threshold.items.forEach((item,i) => item.textContent = names[i]+" "+[39000000,50000000,39000000,8000000][i]);
+threshold.ids.jpSource.value="mine";
+threshold.ids.jpReserve.value=10;
+threshold.ids.jpPoints.value=100;
+threshold.refresh();
+check(threshold.ids.jpReport.textContent.includes("above 50M") &&
+  !threshold.ids.jpReport.textContent.includes("Suggested:"), "fallback stops at 50M");
+threshold.ids.jpRate.value=5000;
+threshold.refresh();
+check(threshold.ids.jpReport.textContent.includes("Suggested:"), "observed rate allowed past 50M");
+console.log("JP recovery and model boundary checks passed");

@@ -329,11 +329,13 @@ GM_addStyle(`
     if (!total || !statNames.includes(stat)) return null;
     const offense = v.strength + v.speed;
     const defense = v.defense + v.dexterity;
+    // If Isoyama is already short, a smaller stat can catch up to the leader without widening the gap.
+    const ceiling = Math.max(v.defense / 1.25, v.strength, v.speed, v.dexterity);
     const caps = {
-      strength: v.defense / 1.25 - v.strength,
-      speed: v.defense / 1.25 - v.speed,
+      strength: ceiling - v.strength,
+      speed: ceiling - v.speed,
       defense: offense / 1.25 - defense,
-      dexterity: Math.min(offense / 1.25 - defense, v.defense / 1.25 - v.dexterity)
+      dexterity: Math.min(offense / 1.25 - defense, ceiling - v.dexterity)
     };
     const headroom = Math.max(0, caps[stat]);
     const pct = build[stat];
@@ -1107,6 +1109,10 @@ GM_addStyle(`
       const dots = row?.[statNames.indexOf(stat) + 2];
       if (dots > 0) {
         rate = baseGain(v[stat], 5000, dots, 4.5);
+        if (Number.isSafeInteger(points) && points > 0 && v[stat] + points * rate > 50000000) {
+          lines.push("The full balance could take " + stat + " above 50M. Enter an observed gain per JP or preview fewer points.");
+          return report();
+        }
         input.placeholder = "~" + fmt(rate);
         lines.push("Rough estimate: " + fmt(rate) + " per JP · " + row[0] +
           " · 4.5 E at 5,000 happy before bonuses. Enter a measured rate to refine.");
