@@ -13,6 +13,12 @@ A Tampermonkey userscript by [sLurpiixD](https://github.com/sLurpiixD) that comp
 
 Each batch needs your confirmation. The tracker never queues or retries training. If the result is uncertain, check your stats in Torn before planning again.
 
+## Reading the planner
+
+The comparison table shows current and target shares. **Gap (pp)** is the current share minus the target in percentage points. A negative gap means the stat is below target. On wider screens, the green bar shows current share and the white marker indicates the target.
+
+Open **Settings** for the training lock, skip preference, happy-jump reminder and API connection. **Job points** opens the separate company gain preview.
+
 ## Custom builds
 
 Select **Add build** and use a unique name and percentages from 0 to 100 with up to two decimal places. Select a saved build and press **Delete custom build** beside **Add build** to remove it. Confirming cancels any prepared batch and selects Balanced. Presets cannot be deleted. Version 0.0.17 corrects the 24.68% component of the four Baldr presets to 24.70% so each totals 100%.
@@ -39,7 +45,7 @@ Open **Job points · preview stat gains** under your stats. Select a company spe
 
 ## Optional Torn API
 
-For automatic energy, happiness and gym detection, select **Connect Torn API**, review the disclosure and choose **Enter API key**. Use a dedicated [Minimal Access key](https://www.torn.com/preferences.php#tab=api). Without a key, the tracker relies on visible gym data and may suggest smaller batches.
+For automatic energy, happiness and gym detection, open **Settings** and select **Connect Torn API**, review the disclosure and choose **Enter API key**. Use a dedicated [Minimal Access key](https://www.torn.com/preferences.php#tab=api). Without a key, the tracker relies on visible gym data and may suggest smaller batches.
 
 | Topic | What the tracker does |
 | --- | --- |

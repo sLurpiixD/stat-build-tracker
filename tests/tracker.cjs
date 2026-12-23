@@ -376,3 +376,13 @@ console.log("Energy and gym conflict checks passed");
 const presets = new Function(source.slice(source.indexOf("  const defaultBuilds"), source.indexOf("  const statNames")) +
   "return defaultBuilds;")();
 check(Object.values(presets).every(validBuild), "every preset totals 100%");
+
+const styles = source.slice(source.indexOf("GM_addStyle("), source.indexOf("(function ()"));
+check(!styles.includes("data-build-batch"), "native buttons have no extra quantity label");
+const layout = browser("Apollo Gym");
+check(layout.ids.statsDisplay.innerHTML.includes("Gap (pp)") &&
+  layout.ids.statsDisplay.innerHTML.match(/scope="row"/g).length === 4, "four aligned stat comparisons");
+check(layout.ids.sbSettings && layout.ids.jpPanel && layout.ids.sbTotal.innerHTML.includes("100,000"),"planner layout");
+check(layout.ids.statsContainer.innerHTML.indexOf('id="buildPlanTraining"') <
+  layout.ids.statsContainer.innerHTML.indexOf('id="sbSettings"'), "main action outside settings");
+console.log("Panel layout checks passed");

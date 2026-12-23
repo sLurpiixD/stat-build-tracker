@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.17
+// @version      0.0.18
 // @description  Track your build, estimate gym gains and prepare a batch for manual confirmation.
 // @author       sLurpiixD
 // @license      GPL-3.0-only
@@ -21,187 +21,124 @@
 //
 // Original tracker by kernel_panic [3572165].
 // https://github.com/kernel-panic-torn/stat-build-tracker
-// Modified and maintained by sLurpiixD, 2026-12-23.
+// Modified and maintained by sLurpiixD, 2026-12-24.
 // This fork adds build-based training plans, gym checks and optional Torn API access.
 // Distributed under GNU GPL v3, without warranty.
 // https://github.com/sLurpiixD/stat-build-tracker/blob/main/LICENSE
  
 GM_addStyle(`
-  [data-build-training="locked"] { opacity: .45 !important; cursor: not-allowed !important; }
-  [data-build-training="next"] { outline: 2px solid #94d82d; outline-offset: 2px; }
+  #gymroot button[data-build-training="locked"] { opacity: .45 !important; cursor: not-allowed !important; }
+  #gymroot button[data-build-training="next"] { outline: 2px solid #a9dc52; outline-offset: 2px; }
 
-  button[data-build-batch]::after { content: " ×" attr(data-build-batch); }
-
-
-
-  .torn-stats-container {
-    background: #333;
-    color: #f0f0f0;
-    padding: 20px 10px;
-    margin: 10px auto;
-    text-align: center;
-    font-family: Arial, sans-serif;
-    font-size: 14px;
-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  #statsContainer.torn-stats-container {
+    --lime: #b1e264; --muted: #bdc5c9; --line: #40464b; --inset: #191c1f;
+    color-scheme: dark;
+    container-type: inline-size;
+    box-sizing: border-box;
+    margin: 12px auto;
     width: 100%;
     max-width: 800px;
-    box-sizing: border-box;
-    position: relative;
-    overflow: hidden;
+    background: #25292d;
+    border: 1px solid #111416;
+    border-radius: 8px;
+    color: #f2f5f6;
+    font: 13px/1.45 Arial, sans-serif;
+    font-variant-numeric: tabular-nums;
+    text-align: left;
+    text-shadow: none;
+    overflow-wrap: anywhere;
   }
-  .torn-stats-container span {
-    font-weight: bold;
+  #statsContainer * { box-sizing: border-box; min-width: 0; }
+  #statsContainer [hidden], #statsContainer :is(p,small,span):empty { display: none !important; }
+  #statsContainer :is(p,form,table) { margin: 0; }
+  #statsContainer .sb-heading, #statsContainer .sb-tools, #statsContainer .sb-actions {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   }
-  .build-dropdown {
-    margin-bottom: 10px;
+  #statsContainer .sb-heading {
+    padding: 11px 14px; background: #30353a; border-radius: 8px 8px 0 0;
+    border-bottom: 1px solid var(--line);
   }
-  .stat-row {
-    padding: 5px 0;
-    color: #94d82d;
+  #statsContainer .sb-heading svg { color: var(--lime); }
+  #statsContainer .sb-heading strong { font-size: 15px; }
+  #statsContainer #sbTotal { margin-left: auto; font-size: 12px; color: var(--muted); }
+  #statsContainer #sbTotal b { color: #fff; font-size: 14px; margin-left: 4px; }
+  #statsContainer .sb-body { padding: 12px 14px; }
+  #statsContainer :is(button,select,input:not([type=checkbox])) {
+    max-width: 100%; min-height: 34px; height: auto; padding: 6px 9px; margin: 0;
+    font: inherit; border: 1px solid #545b62; border-radius: 5px; color: #f2f5f6;
+    background: var(--inset); box-shadow: none; text-shadow: none;
   }
-  .stat-row.low {
-    color: #cc7032;
+  #statsContainer select { appearance: auto; text-overflow: ellipsis; cursor: pointer; }
+  #statsContainer button { background: #373d43; font-weight: bold; cursor: pointer; }
+  #statsContainer button:hover { filter: brightness(1.16); }
+  #statsContainer button:disabled { opacity: .6; cursor: wait; }
+  #statsContainer :is(button,input,select,summary):focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
+  #statsContainer #buildSelector { flex: 1 1 190px; }
+  #statsContainer #deleteBuild { color: #ffb6ae; }
+  #statsContainer #addBuildForm { display: none; }
+  #statsContainer #addBuildForm.visible, #statsContainer .sb-options {
+    display: grid; gap: 9px; padding: 12px 0 0;
   }
-  .stat-row.high {
-    color: #cccc32;
+  #statsContainer .sb-inputs { display: grid; grid-template-columns: repeat(4,1fr); gap: 8px; }
+  #statsContainer #addBuildForm input { width: 100%; margin-top: 3px; }
+  #statsContainer .sb-plan {
+    margin-top: 12px; padding: 11px 12px; display: grid;
+    grid-template-columns: 1fr auto; align-items: center; gap: 10px;
+    background: #1a2021; border-left: 3px solid var(--lime); border-radius: 5px;
   }
-  .stat-message {
-    font-size: 12px;
-    color: #ddd;
-    margin-top: 5px;
+  #statsContainer #buildPlanTraining, #statsContainer #createBuild {
+    background: var(--lime); color: #18250b; border-color: transparent;
   }
-  .add-build-form {
-    display: none;
-    margin: 10px 0;
+  #statsContainer #buildPlanTraining { min-width: 148px; min-height: 40px; }
+  #statsContainer #buildTrainingStatus { font-weight: bold; }
+  #statsContainer #energySource, #statsContainer small { color: var(--muted); font-size: 12px; }
+  #statsContainer :is(#buildFillStatus,#happyJumpTip,#resultNotice) { display: block; margin-top: 6px; }
+  #statsContainer :is(#buildFillStatus,#happyJumpTip) { color: #f5cc89; }
+  #statsContainer table { width: 100%; border-collapse: collapse; font-size: inherit; color: inherit; }
+  #statsContainer :is(th,td) { padding: 7px 4px; text-align: right; vertical-align: middle; }
+  #statsContainer #statsDisplay { margin-top: 8px; }
+  #statsContainer #statsDisplay tr + tr, #statsContainer tbody { border-top: 1px solid var(--line); }
+  #statsContainer #statsDisplay th:first-child { text-align: left; }
+  #statsContainer thead th { color: var(--muted); text-transform: uppercase; font-size: 10px; letter-spacing: .7px; }
+  #statsContainer .sb-value { font-weight: normal; color: var(--muted); display: inline-block; margin-left: 8px; }
+  #statsContainer .sb-gap { font-weight: bold; color: var(--lime); }
+  #statsContainer .sb-low { color: #ffc27e; }
+  #statsContainer .sb-high { color: #91ceff; }
+  #statsContainer .sb-chart { width: 28%; padding-inline: 12px; }
+  #statsContainer thead .sb-chart { text-align: center; }
+  #statsContainer #buildPlanTraining { font-weight: 700; }
+  #statsContainer .sb-track { position: relative; height: 6px; background: #101416; border-radius: 4px; }
+  #statsContainer .sb-track i { display: block; height: 100%; background: var(--lime); border-radius: 4px; }
+  #statsContainer .sb-track b { position: absolute; top: -3px; height: 12px; width: 2px; background: #fff; box-shadow: 0 0 0 1px #15191c; }
+  #statsContainer details { border-top: 1px solid var(--line); padding: 0 14px; }
+  #statsContainer details[open] { padding-bottom: 14px; }
+  #statsContainer summary { cursor: pointer; padding: 10px 0; font-weight: bold; }
+  #statsContainer summary::marker { color: var(--lime); }
+  #statsContainer summary small { font-weight: normal; margin-left: 7px; }
+  #statsContainer #jpPanel label, #statsContainer .sb-options label {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
   }
-  .add-build-form input {
-    width: 100%;
-    padding: 8px 12px;
-    margin: 5px 0;
-    font-size: 14px;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    border-color: #555;
-    background-color: #111;
-    color: #f0f0f0;
-    box-sizing: border-box;
+  #statsContainer #jpPanel label { justify-content: space-between; margin-top: 6px; }
+  #statsContainer #jpPanel input { width: 100px; }
+  #statsContainer input[type=checkbox] { accent-color: var(--lime); margin: 0; }
+  #statsContainer #jpReport { white-space: pre-line; padding: 10px; margin: 10px 0; background: var(--inset); border-radius: 4px; }
+  #statsContainer #trackerTerms :is(th,td) { text-align: left; white-space: normal; }
+  #statsContainer #trackerTerms th { width: 33%; }
+  #statsContainer #trackerTerms caption { color: var(--lime); }
+  @container (max-width: 555px) {
+    #statsContainer .sb-chart { display: none; }
+    #statsContainer .sb-value { display: block; margin: 0; font-size: 11px; }
+    #statsContainer .sb-inputs { grid-template-columns: repeat(2,1fr); }
+    #statsContainer .sb-body { padding: 10px; }
+    #statsContainer .sb-tools #buildSelector { flex-basis: 100%; width: 100%; }
   }
-  .add-build-form input:focus {
-      outline: none;
-      border-color: #fff;
-      box-shadow: 0 0 3px #fff;
+  @container (max-width: 420px) {
+    #statsContainer .sb-plan { grid-template-columns: 1fr; }
+    #statsContainer #sbTotal { margin-left: 0; }
+    #statsContainer :is(th,td) { padding: 6px 2px; font-size: 12px; }
+    #statsContainer thead th { letter-spacing: 0; }
+    #statsContainer summary small { display: none; }
   }
- 
-  .add-build-form.visible {
-    display: block;
-  }
-  .form-row {
-    margin: 5px 0;
-  }
-  #deleteBuild[hidden] { display: none !important; }
-  #deleteBuild { background: #772d34; color: white; }
-  .add-build-button,
-  .form-button {
-    background: linear-gradient(to bottom, #000000 0%, #111111 5%, #333333 25%, #444444 50%, #333333 75%, #111111 95%, #000000 100%);
-    color: #fff;
-    padding: 10px 20px;
-    font-size: 10px;
-    font-weight: bold;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
-    border: 1px solid #000;
-    border-radius: 5px;
-    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.1), 0 2px 4px rgba(0, 0, 0, 0.5);
-    cursor: pointer;
-    display: inline-block;
-    text-align: center;
-    min-width: 120px;
-    transition: all 0.2s ease-in-out;
-    margin: 10px 0 0 0;
-  }
-  .add-build-button:hover,
-  .form-button:hover {
-    background: linear-gradient(to bottom, #444444 0%, #333333 25%, #222222 50%, #333333 75%, #444444 100%);
-    border-color: #111;
-    box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.2), 0 3px 6px rgba(0, 0, 0, 0.7);
-  }
-  .add-build-btn:active,
-  .form-button:active {
-    background: linear-gradient(to bottom, #333333 0%, #111111 100%);
-    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.8);
-    transform: translateY(1px);
-  }
-  .add-build-btn:disabled,
-  .form-button:disabled {
-    background: linear-gradient(to bottom, #888888 0%, #666666 100%);
-    color: #ccc;
-    cursor: not-allowed;
-    box-shadow: none;
-  }
- 
-  #buildSelector {
-      width: 100%;
-      padding: 8px 0;
-      margin: 5px 0;
-      font-size: 14px;
-      text-align: center;
-      border: 1px solid #ccc;
-      border-radius: 5px;
-      background-color: #111;
-      color: #f0f0f0;
-      box-sizing: border-box;
-      appearance: none;
-      background-repeat: no-repeat;
-      background-position: right 12px center;
-      background-size: 16px;
-      cursor: pointer;
-      overflow: hidden;
-      z-index: 11;
-      position: relative;
-  }
- 
-  #buildSelector option {
-      background-color: #222;
-      color: #f0f0f0;
-      text-align: center;
-      overflow-x: hidden;
-      width: 100%;
-  }
-  .torn-stats-container select {
-      max-height: 200px;
-      overflow-y: auto;
-  }
- 
-  #buildSelector option:hover {
-      background-color: #a5d8ff;
-      color: white;
-  }
- 
-  #buildSelector:focus {
-      outline: none;
-      border-color: #a5d8ff;
-      box-shadow: 0 0 3px #a5d8ff;
-      max-height: 250px;
-      overflow-y: auto;
-  }
- 
-  .torn-stats-container .build-dropdown {
-      position: relative;
-      z-index: 10;
-      width: 100%;
-  }
- 
-  #energyDisconnect[hidden], #trackerTerms[hidden] { display: none; }
-  #trackerTerms { max-width: 36rem; margin: 12px auto; padding: 10px; background: #222; color: #fff; }
-  #trackerTerms table { width: 100%; border-collapse: collapse; text-align: left; }
-  #trackerTerms th, #trackerTerms td { padding: 6px; border-bottom: 1px solid #555; white-space: normal; }
-  #jpPanel { margin: 10px 0; padding: 8px; text-align: left; border: 1px solid #7777; border-radius: 6px; }
-  #jpPanel summary { cursor: pointer; font-weight: bold; }
-  #jpPanel label:not([hidden]) { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; margin-top: 8px; }
-  #jpPanel input { width: 90px; }
-  #jpPanel select { max-width: 100%; }
-  #jpPanel [hidden] { display: none !important; }
-  #jpReport { white-space: pre-line; line-height: 1.5; margin: 8px 0; }
-  #trackerTerms th { width: 32%; vertical-align: top; }
 `);
  
 (function () {
@@ -589,8 +526,7 @@ GM_addStyle(`
     const cutoff = mode === "dvd" ? 800000 : 400000;
     if (mode === "off" || !stat || !(values[stat] >= cutoff)) return "";
     const name = stat[0].toUpperCase() + stat.slice(1);
-    return name + " has reached the " + cutoff.toLocaleString("en-US") +
-      " per-stat guideline. Prefer regular training over stacking energy for a happy jump.";
+    return name + " reached " + cutoff / 1000 + "k. Consider regular training instead of a happy jump.";
   }
 
   let reviewedPlan = null;
@@ -700,6 +636,7 @@ GM_addStyle(`
     tip.textContent = happyJumpTip(next, stats.values, id("jumpGuideline").value);
     tip.hidden = !tip.textContent;
     id("buildPlanTraining").disabled = !!pending || reading;
+    if (!preparedTrain) id("buildPlanTraining").textContent = pending ? "Training…" : reading ? "Checking…" : "Plan training";
     const status = id("buildTrainingStatus");
     if (pending) {
       status.textContent = "Waiting for " + pending.stat + " ×" + pending.batch + ".";
@@ -754,7 +691,7 @@ GM_addStyle(`
     if (field.value === String(quantity) && field.isConnected && button.isConnected && field.validity?.valid !== false) {
       preparedTrain = { button, field, signature: reviewedPlan };
       id("buildPlanTraining").textContent = label;
-      status.textContent = "Quantity set. Press " + label + " to train.";
+      status.textContent = "";
     } else {
       status.textContent = "Check the quantity in Torn before training.";
     }
@@ -892,38 +829,47 @@ GM_addStyle(`
 
  
       container.innerHTML = `
-            <hr class="page-head-delimiter">
-            <div class="build-dropdown">
-                <select id="buildSelector"></select>
+          <div class="sb-heading">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+              <path d="M2 10v4M5 6v12M19 6v12M22 10v4M5 12h14"/>
+            </svg>
+            <strong>Training planner</strong>
+            <div id="sbTotal"></div>
+          </div>
+          <div class="sb-body">
+            <div class="sb-tools">
+              <select id="buildSelector" aria-label="Active build"></select>
+              <button type="button" id="showAddBuildForm">+ Add build</button>
+              <button type="button" id="deleteBuild" hidden>Delete custom build</button>
             </div>
-            <button type="button" class="form-button" id="buildPlanTraining">Plan training</button>
-            <p id="buildTrainingStatus"></p>
-            <span id="buildFillStatus" role="status"></span>
-            <p id="happyJumpTip" hidden></p>
-            <label>Happy-jump reminder <select id="jumpGuideline"><option value="standard">Standard · 400k per stat</option><option value="dvd">10★ Adult Novelties + eDVD · 800k per stat</option><option value="off">Off</option></select></label>
-            <label><input type="checkbox" id="buildTrainingLock"> Lock other Train buttons</label>
-            <label><input type="checkbox" id="skipOverTarget"> Skip stats above target when planning</label>
+            <form id="addBuildForm" aria-label="New custom build">
+              <label>Build name<input type="text" id="buildName" required /></label>
+              <div class="sb-inputs">
+                <label>Strength %<input type="number" id="strengthInput" min="0" max="100" step="0.01" required /></label>
+                <label>Defense %<input type="number" id="defenseInput" min="0" max="100" step="0.01" required /></label>
+                <label>Speed %<input type="number" id="speedInput" min="0" max="100" step="0.01" required /></label>
+                <label>Dexterity %<input type="number" id="dexterityInput" min="0" max="100" step="0.01" required /></label>
+              </div>
+              <div class="sb-actions">
+                <button type="button" id="createBuild">Create build</button>
+                <button type="button" id="discardBuild">Cancel</button>
+                <small>Percentages must total 100%.</small>
+              </div>
+            </form>
+            <div class="sb-plan">
+              <div>
+                <p id="energySource"></p>
+                <p id="buildTrainingStatus" role="status"></p>
+                <span id="buildFillStatus" role="status"></span>
+              </div>
+              <button type="button" id="buildPlanTraining">Plan training</button>
+            </div>
             <small id="resultNotice" role="status"></small>
-            <p id="energySource" role="status"></p>
-            <button type="button" id="energyConnect">Connect Torn API</button>
-            <button type="button" id="energyDisconnect" hidden>Disconnect API</button>
-            <section id="trackerTerms" hidden aria-label="Torn API terms">
-              <table>
-                <caption>How this tracker uses your Torn API key</caption>
-                <tbody>
-                  <tr><th scope="row">Data storage</th><td>Local only. Readings expire after 15 seconds. Gain estimates stay in memory until reload.</td></tr>
-                  <tr><th scope="row">Data sharing</th><td>Only you. No data goes to the developer or third parties.</td></tr>
-                  <tr><th scope="row">Purpose of use</th><td>Read energy, happiness and active gym to estimate gains and plan your training.</td></tr>
-                  <tr><th scope="row">Key storage and sharing</th><td>Saved in Tampermonkey for this script and sent only to api.torn.com. Disconnect to delete the saved key.</td></tr>
-                  <tr><th scope="row">Key access level</th><td>Minimal Access. Uses your own bars and gym on connection and when planning.</td></tr>
-                </tbody>
-              </table>
-              <button type="button" id="trackerEnterKey">Enter API key</button>
-              <button type="button" id="trackerCancelKey">Cancel</button>
-            </section>
+            <p id="happyJumpTip" hidden></p>
             <div id="statsDisplay"></div>
-            <details id="jpPanel">
-              <summary>Job points · preview stat gains</summary>
+          </div>
+          <details id="jpPanel">
+              <summary>Job points <small>Preview company gains</small></summary>
               <label>Special <select id="jpSource">
                 <option value="mine">Mining Corporation · 5★ Rock Salt · DEF</option>
                 <option value="furniture">Furniture Store · 3★ Heavy Lifting · STR</option>
@@ -947,17 +893,32 @@ GM_addStyle(`
               <div id="jpReport" role="status"></div>
               <small>Ratio checks only. Verify unlocks and stars in Torn. Gains vary. Recheck after small batches. Manual redemption only.</small>
             </details>
-            <button class="add-build-button" id="showAddBuildForm">ADD BUILD</button>
-            <button type="button" class="add-build-button" id="deleteBuild" hidden>Delete custom build</button>
-            <form class="add-build-form" id="addBuildForm">
-                <div class="form-row"><input type="text" id="buildName" placeholder="Build Name" required /></div>
-                <div class="form-row"><input type="number" id="strengthInput" placeholder="Strength %" min="0" max="100" step="0.01" required /></div>
-                <div class="form-row"><input type="number" id="defenseInput" placeholder="Defense %" min="0" max="100" step="0.01" required /></div>
-                <div class="form-row"><input type="number" id="speedInput" placeholder="Speed %" min="0" max="100" step="0.01" required /></div>
-                <div class="form-row"><input type="number" id="dexterityInput" placeholder="Dexterity %" min="0" max="100" step="0.01" required /></div>
-                <button type="button" class="form-button" id="createBuild">CREATE</button>
-                <button type="button" class="form-button discard" id="discardBuild">DISCARD</button>
-            </form>
+          <details id="sbSettings">
+            <summary>Settings <small>Training lock, reminders and Torn API</small></summary>
+            <div class="sb-options">
+              <label>Happy-jump reminder <select id="jumpGuideline"><option value="standard">Standard · 400k per stat</option><option value="dvd">10★ Adult Novelties + eDVD · 800k per stat</option><option value="off">Off</option></select></label>
+            <label><input type="checkbox" id="buildTrainingLock"> Lock other Train buttons</label>
+            <label><input type="checkbox" id="skipOverTarget"> Skip stats above target when planning</label>
+              <div class="sb-actions">
+                <button type="button" id="energyConnect">Connect Torn API</button>
+            <button type="button" id="energyDisconnect" hidden>Disconnect API</button>
+              </div>
+              <section id="trackerTerms" hidden aria-label="Torn API terms">
+              <table>
+                <caption>How this tracker uses your Torn API key</caption>
+                <tbody>
+                  <tr><th scope="row">Data storage</th><td>Local only. Readings expire after 15 seconds. Gain estimates stay in memory until reload.</td></tr>
+                  <tr><th scope="row">Data sharing</th><td>Only you. No data goes to the developer or third parties.</td></tr>
+                  <tr><th scope="row">Purpose of use</th><td>Read energy, happiness and active gym to estimate gains and plan your training.</td></tr>
+                  <tr><th scope="row">Key storage and sharing</th><td>Saved in Tampermonkey for this script and sent only to api.torn.com. Disconnect to delete the saved key.</td></tr>
+                  <tr><th scope="row">Key access level</th><td>Minimal Access. Uses your own bars and gym on connection and when planning.</td></tr>
+                </tbody>
+              </table>
+              <button type="button" id="trackerEnterKey">Enter API key</button>
+              <button type="button" id="trackerCancelKey">Cancel</button>
+            </section>
+            </div>
+          </details>
         `;
  
       gymRoot.parentElement.insertBefore(container, gymRoot.nextSibling);
@@ -1100,6 +1061,7 @@ GM_addStyle(`
         document.getElementById("addBuildForm").classList.add("visible");
       });
  
+    id("addBuildForm").addEventListener("submit", event => event.preventDefault());
     document.getElementById("createBuild").addEventListener("click", () => {
       const newBuild = {
         strength: parseFloat(document.getElementById("strengthInput").value),
@@ -1229,64 +1191,33 @@ GM_addStyle(`
     }
     updateTrainingGuide(stats, targetStats);
     showJobPlan(stats.values, targetStats);
-    const statsDisplay = document.getElementById("statsDisplay");
- 
-    const rows = [
-      createStatRow(
-        "Strength",
-        stats.strength,
-        stats.strengthPercentage,
-        targetStats.strength
-      ),
-      createStatRow(
-        "Defense",
-        stats.defense,
-        stats.defensePercentage,
-        targetStats.defense
-      ),
-      createStatRow(
-        "Speed",
-        stats.speed,
-        stats.speedPercentage,
-        targetStats.speed
-      ),
-      createStatRow(
-        "Dexterity",
-        stats.dexterity,
-        stats.dexterityPercentage,
-        targetStats.dexterity
-      ),
-    ];
- 
-    statsDisplay.innerHTML = rows.join("");
-    statsDisplay.innerHTML += `<p>Total: <span>${stats.total}</span></p>`;
+    const rows = statNames.map(key => {
+      const current = Number(stats[key + "Percentage"]);
+      const target = targetStats[key];
+      const diff = Math.round((current - target) * 100) / 100;
+      const tone = Math.abs(diff) <= tolerance ? "" : diff < 0 ? "sb-low" : "sb-high";
+      const name = key[0].toUpperCase() + key.slice(1);
+      const sign = diff > 0 ? "+" : diff < 0 ? "−" : "";
+      return `<tr>
+        <th scope="row">${name}<span class="sb-value">${stats[key]}</span></th>
+        <td class="sb-chart" aria-hidden="true">
+          <div class="sb-track"><i style="width:${current}%"></i><b style="left:${target}%"></b></div>
+        </td>
+        <td>${current.toFixed(2)}%</td>
+        <td>${target}%</td>
+        <td class="sb-gap ${tone}">${sign}${Math.abs(diff).toFixed(2)}</td>
+      </tr>`;
+    });
+    id("sbTotal").innerHTML = `Total <b>${stats.total}</b>`;
+    id("statsDisplay").innerHTML = `
+      <table aria-label="Build comparison. Gap is current share minus target in percentage points.">
+        <thead><tr><th scope="col">Stat</th><th class="sb-chart" scope="col" title="White marker shows the target">Share</th>
+          <th scope="col">Current</th><th scope="col">Target</th><th scope="col" title="Percentage points">Gap (pp)</th>
+        </tr></thead>
+        <tbody>${rows.join("")}</tbody>
+      </table>`;
   }
- 
-  function createStatRow(
-    statName,
-    statValue,
-    currentPercentage,
-    targetPercentage
-  ) {
-    const current = parseFloat(currentPercentage);
-    let rowClass = "";
-    //let message = "";
- 
-    if (current < targetPercentage - tolerance) {
-      rowClass = "low";
-      //message = "Increase this stat to meet the target.";
-    } else if (current > targetPercentage + tolerance) {
-      rowClass = "high";
-      //message = "This stat is above the target. Focus on other stats.";
-    }
- 
-    return `
-      <div class="stat-row ${rowClass}">
-        <p>${statName}: <span>${statValue} (${currentPercentage}%)</span> | Target: <span>${targetPercentage}% ± ${tolerance}</span></p>
-      </div>
-    `;
-  }
- 
+
   function resume() {
     if (!focused()) {
       invalidateEnergy();
