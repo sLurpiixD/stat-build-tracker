@@ -81,9 +81,9 @@ function browser(gymId="apollo", extras={}) {
     const button = new Element();
     button["aria-label"] = "Train "+k;
     button.parentElement = {querySelectorAll:q=>q==="button"?[button]:[fields[i]]};
-    button.click = () => {
+    button.click = (isTrusted=false) => {
       let blocked = false;
-      doc.listeners.click({target:button,type:"click",preventDefault(){blocked=true;},stopImmediatePropagation(){}});
+      doc.listeners.click({target:button,isTrusted,type:"click",preventDefault(){blocked=true;},stopImmediatePropagation(){}});
       if (!blocked) submissions++;
     };
     return button;
@@ -449,3 +449,34 @@ sim.ids.sbSF.listeners.change();
 sim.press();
 check(request.url.includes("selections=bars,gym&"),"perks can be disabled");
 console.log("Energy shares, Steadfast and TCT ledger checks passed");
+
+const small = {...neutral,values:stats(10000),gains:stats(23.35),slots:15};
+for (const skipAbove of [false,true]) {
+  const result = plan({...small,skipAbove});
+  check(result.batch===2 && (10000+result.gain)/(40000+result.gain)<=0.251,
+    "cap balanced batches at target regardless of skip setting");
+}
+check(plan({...small,values:stats(9960,10040,10000,10000)}).counts.defense===1,
+  "allow only one train at the inclusive upper boundary");
+const bonusCatchUp = {...neutral,values:stats(35000,25000,20000,20000),slots:1};
+check(plan(bonusCatchUp).stat==="speed","on-target Steadfast cannot displace a shortfall");
+check(plan({...bonusCatchUp,steadfast:stats(0,20,0,10)}).stat==="dexterity",
+  "Steadfast still orders eligible shortfalls");
+check(plan({...bonusCatchUp,limits:stats(0,1,0,0)}).stat==="defense",
+  "allow a safe fallback if no deficit can be trained");
+
+store.clear();
+storage.setItem("selectedBuild","Isoyama + Frontline (30/38/27/5)");
+const nativeGym=browser();
+nativeGym.press();
+nativeGym.ids.buildTrainingLock.checked=false;
+nativeGym.ids.buildTrainingLock.listeners.change();
+const nativeIndex=nativeGym.buttons.findIndex(b=>b.dataset.buildTraining==="next");
+const nativeCost=Number(nativeGym.fields[nativeIndex].value)*10;
+nativeGym.buttons[nativeIndex].click(true);
+nativeGym.items[nativeIndex].textContent=names[nativeIndex]+" "+(values[names[nativeIndex]]+20);
+nativeGym.energy["data-energy-current"]=String(100-nativeCost);
+nativeGym.refresh();
+check(nativeGym.ids.resultNotice.textContent.includes("+20"),"observe matching native train");
+check(!storage.getItem("statBuildVerifiedEnergy"),"exclude matching native train from tracker ledger");
+console.log("Batch tolerance, catch-up priority and native training checks passed");

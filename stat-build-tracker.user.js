@@ -373,7 +373,9 @@ GM_addStyle(`
     if (!names.length) return { message: "No available Train button for this build." + hint };
     // Near equilibrium a strict zero-crossing causes one-train replans.
     // Allow at most the table's 0.10 percentage-point tolerance within a batch.
-    const balanced = statNames.every(k => Math.abs(gap(k)) <= 0.1);
+    const belowTarget = k => values[k] * 10000 < basis(build[k]) * total;
+    const balanced = total > 0 && statNames.every(k =>
+      Math.abs(values[k] * 10000 - basis(build[k]) * total) <= 10 * total);
     const qualified = iso(values) || frontline(values);
     if (names.some(k => !Number.isFinite(gains[k]) || gains[k] <= 0))
       return { message: "Could not estimate gym gains. Refresh the gym and try again." };
@@ -397,7 +399,7 @@ GM_addStyle(`
     function fits(k) {
       if (counts[k] >= limits[k]) return false;
       // Only this stat will be submitted. Never depend on later batches to dilute its share.
-      if (counts[k] && (skipAbove || values[k] * 10000 < basis(build[k]) * total)) {
+      if (counts[k] && (balanced || skipAbove || belowTarget(k))) {
         const added = additions[k];
         const projectedGain = added + step(k, false);
         if (balanced && (values[k] + projectedGain) * 10000 > (basis(build[k]) + 10) * (total + projectedGain)) return false;
@@ -413,7 +415,9 @@ GM_addStyle(`
     for (let i = 0; i < slots; i++) {
       const eligible = names.filter(fits);
       if (!eligible.length) break;
-      const pick = eligible.reduce((a,b) => due(b,i) > due(a,i) ? b : a);
+      // Only the first batch is submitted. Favor a safe shortfall during catch-up.
+      const deficits = !stat && !balanced ? eligible.filter(belowTarget) : [];
+      const pick = (deficits.length ? deficits : eligible).reduce((a,b) => due(b,i) > due(a,i) ? b : a);
       if (!stat) stat = pick;
       counts[pick]++;
       projected[pick] += step(pick, true);
@@ -562,7 +566,7 @@ GM_addStyle(`
     if (!confirmed && sameGym && performance.now() - p.started < 15000) return;
     clearTimeout(waitTimer);
     pending = null;
-    if (confirmed && verifiedSpend) creditBatch(p);
+    if (p.fromTracker && confirmed && verifiedSpend) creditBatch(p);
     if (confirmed && verifiedSpend && p.canLearn) {
       const multiplier = delta / (p.batch * p.base);
       if (multiplier >= 0.5 && multiplier <= 3) modifiers.set(p.key, multiplier);
@@ -572,9 +576,9 @@ GM_addStyle(`
       "Result uncertain. Check your stats before planning again.";
   }
 
-  function beginAttempt(plan) {
+  function beginAttempt(plan, fromTracker = false) {
     invalidateEnergy();
-    pending = { ...plan, root: observedRoot, before: { ...latestStats.values }, started: performance.now() };
+    pending = { ...plan, fromTracker, root: observedRoot, before: { ...latestStats.values }, started: performance.now() };
     id("resultNotice").textContent = "";
     waitTimer = setTimeout(() => {
       if (pending && focused()) refreshStats();
@@ -1102,7 +1106,7 @@ GM_addStyle(`
       refreshStats();
       if (!latestStats || pending) return;
       if (previous && preparedTrain === previous && recommendation && previous.signature === recommendation.signature) {
-        beginAttempt(recommendation);
+        beginAttempt(recommendation, true);
         forwarding = previous.button;
         try { previous.button.click(); }
         finally { forwarding = null; refreshStats(); }
