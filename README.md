@@ -25,9 +25,19 @@ Select **Add build** and use a unique name and percentages from 0 to 100 with up
 
 ## How recommendations work
 
-The tracker prioritizes stats below their target share and adjusts the split using estimated gains. It uses [gym ratings and the gain formula](https://wiki.torn.com/wiki/Gym), then adjusts its estimates only when the observed stat gain coincides with the expected energy drop. Conflicting API and page readings block a plan. A gym change invalidates a pending request.
+Version 0.0.20 estimates the energy each stat needs to reach your chosen proportions. It projects a common total large enough to retain the leading stat, divides each remaining gap by the current gain per energy, and balances the next batch against energy already verified today. The split changes as gains, gym, happiness, company rewards and available energy change. There is no fixed daily budget to enter.
 
-The planner projects gains one train at a time. For stats below target it stops adding trains once the estimated share reaches or passes the target. A single train can still overshoot. Above 50M it uses an approximate curve fitted to the wiki’s monthly growth examples. For stat value `s`, the model uses `50M + 0.26 × (s − 50M) / ln(s)` as the effective stat. This is a community-data estimate. Bonuses and variation in actual gains can affect recommendations.
+The **Current plan** line previews the available energy in STR / DEF / SPD / DEX order. Only the displayed batch is submitted on confirmation. **Today (TCT)** counts tracker batches with one matching stat increase and an exact visible energy drop in the same gym. It survives reloads and resets at midnight UTC. Unverified results, manual activity outside the planner and job rewards do not add to the counter. Actual stat changes still inform the next plan. This browser-local counter is shared across builds. Use one gym tab for accurate tracking.
+
+### Steadfast
+
+Under **Settings**, enable **Read Steadfast** to include perks in the next normal API request. Existing connections keep their previous scope until enabled. Alternatively enter four manual bonuses such as `5/15/10/0` in STR / DEF / SPD / DEX order. Recognized API faction bonuses take precedence. Verify the displayed values and disable automatic detection to override them.
+
+Higher Steadfast gives a stat earlier priority within the energy split. During elevated happiness the planner also favors stats that gain more proportionally from the jump. These preferences are bounded so they cannot continually outrank a large energy deficit. A stronger bonus can mean fewer total trains to reach the same target. Verified gain estimates already include bonuses and are never multiplied by Steadfast twice.
+
+The tracker uses [gym ratings and the gain formula](https://wiki.torn.com/wiki/Gym), then adjusts its estimates only when the observed stat gain coincides with the expected energy drop. Conflicting API and page readings block a plan. A gym change invalidates a pending request.
+
+The planner projects gains one train at a time. During catch-up it stops adding trains when a stat reaches its target. When every share is within 0.10 percentage points, the planner allows that same tolerance inside a batch to avoid repeated single trains. A single train can still overshoot. Above 50M it uses an approximate curve fitted to the wiki’s monthly growth examples. For stat value `s`, the model uses `50M + 0.26 × (s − 50M) / ln(s)` as the effective stat. This is a community-data estimate. Bonuses and variation in actual gains can affect recommendations.
 
 - **Specialist gyms** — For targets that satisfy both Isoyama and Frontline ratios, such as 30% STR, 38% DEF, 27% SPD and 5% DEX, the planner checks each ratio you currently meet. It can reduce a batch or suggest another stat. Estimates cannot guarantee continued access.
 - **Training lock** — Blocks other stat buttons while a recommendation is active. Turn it off to train manually.
@@ -49,10 +59,10 @@ For automatic energy, happiness and gym detection, open **Settings** and select 
 
 | Topic | What the tracker does |
 | --- | --- |
-| Access and purpose | Requests your own `bars` and `gym` from Torn API v2 when connecting or planning. No background polling. |
+| Access and purpose | Requests your own `bars` and `gym` and, only when enabled, `perks` for faction gym bonuses from Torn API v2 when connecting or planning. No background polling. |
 | Key storage | Saves the key in Tampermonkey and sends it only to `api.torn.com`. Disconnect to delete the saved key. Revoke it in Torn to disable it everywhere. |
 | Data sharing | No data goes to the developer or third parties. |
-| Local storage | Remembers builds, the selected build, the training lock and the reminder preference. |
+| Local storage | Remembers builds, the selected build, the training lock, reminder and Steadfast preferences, optional manual bonuses and one day of verified energy totals. |
 | Temporary data | API readings expire after 15 seconds. Estimates and pending actions stay in memory until reload. |
 
 ## Troubleshooting
