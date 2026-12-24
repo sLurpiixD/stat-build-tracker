@@ -81,9 +81,9 @@ function browser(gymId="apollo", extras={}) {
     const button = new Element();
     button["aria-label"] = "Train "+k;
     button.parentElement = {querySelectorAll:q=>q==="button"?[button]:[fields[i]]};
-    button.click = () => {
+    button.click = (isTrusted=false) => {
       let blocked = false;
-      doc.listeners.click({target:button,type:"click",preventDefault(){blocked=true;},stopImmediatePropagation(){}});
+      doc.listeners.click({target:button,isTrusted,type:"click",preventDefault(){blocked=true;},stopImmediatePropagation(){}});
       if (!blocked) submissions++;
     };
     return button;
@@ -187,10 +187,10 @@ guided.fields.forEach(f=>f.max="");
 const first=submissions;
 guided.press();
 answer(100);
-check(guided.fields[0].value==="3" && guided.ids.buildTrainingStatus.textContent.includes("estimated +"),"automatic protected plan");
+check(guided.fields[1].value==="3" && guided.ids.buildTrainingStatus.textContent.includes("Train defense") && guided.ids.buildTrainingStatus.textContent.includes("estimated +"),"automatic protected plan");
 guided.press();
 check(submissions===first+1,"first two presses");
-guided.items[0].textContent="strength 30100";
+guided.items[1].textContent="defense 38100";
 guided.refresh();
 guided.press();
 answer(400);
@@ -386,3 +386,97 @@ check(layout.ids.sbSettings && layout.ids.jpPanel && layout.ids.sbTotal.innerHTM
 check(layout.ids.statsContainer.innerHTML.indexOf('id="buildPlanTraining"') <
   layout.ids.statsContainer.innerHTML.indexOf('id="sbSettings"'), "main action outside settings");
 console.log("Panel layout checks passed");
+
+const { factionBonuses, manualBonuses, energyShares } = new Function("statNames",
+  source.slice(source.indexOf("  // Planner:"), source.indexOf("  // End planner")) +
+  "return { factionBonuses, manualBonuses, energyShares };")(names);
+check(!manualBonuses("10/20/30/5") && !manualBonuses("10/5") &&
+  manualBonuses("5 / 20 / 0 / 9").defense === 20, "validate manual Steadfast");
+const lines = ["Increases strength gym gains by 5%", "+20% to defence gym gains",
+  "Speed training increases gym gains by 10%", "Gain 15% passive dexterity", null];
+const parsed = factionBonuses(lines);
+check(parsed.strength===5 && parsed.defense===20 && parsed.speed===10 &&
+  !parsed.dexterity && !factionBonuses({}) && !factionBonuses([]), "only faction training bonuses");
+const weights = energyShares(stats(10000), stats(25), names, stats(10,20,10,10), 20, 10, {});
+check(weights.strength === 2*weights.defense, "twice the gain requires half the energy");
+const neutral = {values:stats(100000),build:stats(25),limits:stats(20),gains:stats(20),
+  slots:12,protect:false,cost:10,steadfast:stats(0,20,0,0)};
+check(plan(neutral).stat==="defense", "high Steadfast first");
+check(plan({...neutral,spent:stats(0,100,0,0)}).stat!=="defense", "account for previous batch");
+check(plan({...neutral,steadfast:{},happy:20000,normal:stats(19,19,12,19)}).stat==="speed",
+  "prefer larger relative benefit from a happy jump");
+check(plan({...neutral,values:stats(100000,120000,100000,100000),skipAbove:true}).stat!=="defense",
+  "no bonus bypass for above-target stats");
+check(plan({...neutral,build:stats(40,0,30,30)}).counts.defense===undefined,"zero target excluded");
+store.clear();
+storage.setItem("selectedBuild","Isoyama + Frontline (29/37/27/7)");
+let stamp = Date.UTC(2026,6,1,23,59);
+class Clock extends Date { constructor(){ super(stamp); } static now(){ return stamp; } }
+const sim=browser("Apollo Gym",{Date:Clock,GM_getValue:()=>fakeKey,GM_xmlhttpRequest:r=>{ request=r; }});
+sim.items.forEach((item,i)=>item.textContent=names[i]+" "+[600000,780000,555000,258000][i]);
+sim.fields.forEach(f=>f.max="15");
+sim.energy["data-energy-current"]="150";
+sim.ids.sbSF.checked=true;
+sim.ids.sbSF.listeners.change();
+sim.press();
+check(request.url.includes("selections=bars,gym,perks&"), "perks enabled explicitly");
+const withPerks = () => request.onload({status:200,responseText:JSON.stringify({
+  bars:{energy:{current:150},happy:{current:20898}},gym:{name:"Apollo Gym"},perks:{faction:lines}})});
+withPerks();
+check(sim.ids.sbBonus.textContent.includes("5% / 20% / 10% / 0%") &&
+  sim.ids.buildPlanTraining.textContent.includes("Defense") &&
+  sim.ids.sbSplit.textContent.endsWith("/ 0E"), "API Steadfast and projected split");
+const batchE = Number(sim.fields[1].value)*10;
+check(!storage.getItem("statBuildVerifiedEnergy"), "preview does not change history");
+sim.press();
+sim.items[1].textContent="defense 782000";
+sim.refresh();
+check(!storage.getItem("statBuildVerifiedEnergy"), "do not credit a stat change alone");
+sim.energy["data-energy-current"]=String(150-batchE);
+sim.refresh();
+sim.refresh();
+check(JSON.parse(storage.getItem("statBuildVerifiedEnergy")).spent.defense===batchE,"credit verified batch once");
+const reload=browser("Apollo Gym",{Date:Clock});
+check(reload.ids.sbEnergyDay.textContent.includes("0 / "+batchE+" / 0 / 0"),"verified E survives reload");
+stamp+=120000;
+reload.refresh();
+check(reload.ids.sbEnergyDay.textContent.includes("0 / 0 / 0 / 0"),"TCT reset");
+reload.ids.sbManualSF.value="20/10/5/0";
+reload.ids.sbManualSF.listeners.input();
+check(reload.ids.sbBonus.textContent.includes("manual"), "manual offline fallback");
+sim.ids.sbSF.checked=false;
+sim.ids.sbSF.listeners.change();
+sim.press();
+check(request.url.includes("selections=bars,gym&"),"perks can be disabled");
+console.log("Energy shares, Steadfast and TCT ledger checks passed");
+
+const small = {...neutral,values:stats(10000),gains:stats(23.35),slots:15};
+for (const skipAbove of [false,true]) {
+  const result = plan({...small,skipAbove});
+  check(result.batch===2 && (10000+result.gain)/(40000+result.gain)<=0.251,
+    "cap balanced batches at target regardless of skip setting");
+}
+check(plan({...small,values:stats(9960,10040,10000,10000)}).counts.defense===1,
+  "allow only one train at the inclusive upper boundary");
+const bonusCatchUp = {...neutral,values:stats(35000,25000,20000,20000),slots:1};
+check(plan(bonusCatchUp).stat==="speed","on-target Steadfast cannot displace a shortfall");
+check(plan({...bonusCatchUp,steadfast:stats(0,20,0,10)}).stat==="dexterity",
+  "Steadfast still orders eligible shortfalls");
+check(plan({...bonusCatchUp,limits:stats(0,1,0,0)}).stat==="defense",
+  "allow a safe fallback if no deficit can be trained");
+
+store.clear();
+storage.setItem("selectedBuild","Isoyama + Frontline (30/38/27/5)");
+const nativeGym=browser();
+nativeGym.press();
+nativeGym.ids.buildTrainingLock.checked=false;
+nativeGym.ids.buildTrainingLock.listeners.change();
+const nativeIndex=nativeGym.buttons.findIndex(b=>b.dataset.buildTraining==="next");
+const nativeCost=Number(nativeGym.fields[nativeIndex].value)*10;
+nativeGym.buttons[nativeIndex].click(true);
+nativeGym.items[nativeIndex].textContent=names[nativeIndex]+" "+(values[names[nativeIndex]]+20);
+nativeGym.energy["data-energy-current"]=String(100-nativeCost);
+nativeGym.refresh();
+check(nativeGym.ids.resultNotice.textContent.includes("+20"),"observe matching native train");
+check(!storage.getItem("statBuildVerifiedEnergy"),"exclude matching native train from tracker ledger");
+console.log("Batch tolerance, catch-up priority and native training checks passed");

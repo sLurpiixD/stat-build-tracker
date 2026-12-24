@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.19
+// @version      0.0.20
 // @description  Track your build, estimate gym gains and prepare a batch for manual confirmation.
 // @author       sLurpiixD
 // @license      GPL-3.0-only
@@ -81,6 +81,9 @@ GM_addStyle(`
   }
   #statsContainer .sb-inputs { display: grid; grid-template-columns: repeat(4,1fr); gap: 8px; }
   #statsContainer #addBuildForm input { width: 100%; margin-top: 3px; }
+  #statsContainer .sb-ledger { display: grid; gap: 4px; margin-top: 10px; font-size: 12px; font-variant-numeric: tabular-nums; }
+  #statsContainer .sb-ledger small { color: var(--muted); }
+  #statsContainer #sbSplit { color: var(--lime); }
   #statsContainer .sb-plan {
     margin-top: 12px; padding: 11px 12px; display: grid;
     grid-template-columns: 1fr auto; align-items: center; gap: 10px;
@@ -321,7 +324,44 @@ GM_addStyle(`
     return { ...result, max, suggested, after: project(suggested), all: project(points) };
   }
 
-  function planTraining({ values, build, limits, gains, slots, protect, bounds = gains, skipAbove = false, gainAt = null }) {
+  function manualBonuses(raw) {
+    const parts = raw.trim().split(/[\s,/]+/);
+    if (parts.length !== 4 || parts.some(x => !/^\d{1,2}$/.test(x) || Number(x) > 20)) return null;
+    return Object.fromEntries(statNames.map((k,i) => [k, Number(parts[i])]));
+  }
+
+  function factionBonuses(lines) {
+    if (!Array.isArray(lines)) return null;
+    const out = {};
+    for (const line of lines) {
+      if (typeof line !== "string") continue;
+      const s = line.toLowerCase().replace(/defence/g, "defense");
+      if (!/\bgym\b|\bsteadfast\b/.test(s) || !/gain|train|steadfast/.test(s)) continue;
+      const match = s.match(/\b(\d{1,2})\s*%/);
+      const keys = statNames.filter(k => new RegExp("\\b" + k + "\\b").test(s));
+      if (keys.length === 1 && match && +match[1] <= 20) out[keys[0]] = +match[1];
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
+  // Estimate E needed to reach a common total without lowering any positive-target stat.
+  // Reconstruct today's full demand by adding verified E back before apportioning.
+  function energyShares(values, build, names, gains, slots, cost, spent) {
+    const total = statNames.reduce((s,k) => s + values[k], 0);
+    const horizon = Math.max(total + slots * Math.min(...names.map(k => gains[k])),
+      ...statNames.filter(k => build[k] > 0).map(k => values[k] * 100 / build[k]));
+    const demand = {};
+    let sum = 0;
+    for (const k of names) {
+      const gap = Math.max(0, horizon * build[k] / 100 - values[k]);
+      demand[k] = gap * cost / gains[k] + (spent[k] || 0);
+      sum += demand[k];
+    }
+    return Object.fromEntries(names.map(k => [k, sum ? demand[k] / sum : 1 / names.length]));
+  }
+
+  function planTraining({ values, build, limits, gains, slots, protect, bounds = gains, skipAbove = false, gainAt = null,
+    cost = 1, spent = {}, steadfast = {}, normal = gains, happy = 0 }) {
     const total = statNames.reduce((sum, k) => sum + values[k], 0);
     const gap = k => build[k] - (total ? values[k] / total * 100 : 0);
     const ranked = statNames.filter(k => build[k] > 0).sort((a,b) => gap(b) - gap(a));
@@ -331,12 +371,23 @@ GM_addStyle(`
       ? " Switch gyms to train " + ranked[0] + ", the largest shortfall." : "";
     if (!Number.isSafeInteger(slots) || slots < 1) return { message: "No whole train fits the energy remaining." };
     if (!names.length) return { message: "No available Train button for this build." + hint };
+    // Near equilibrium a strict zero-crossing causes one-train replans.
+    // Allow at most the table's 0.10 percentage-point tolerance within a batch.
+    const belowTarget = k => values[k] * 10000 < basis(build[k]) * total;
+    const balanced = total > 0 && statNames.every(k =>
+      Math.abs(values[k] * 10000 - basis(build[k]) * total) <= 10 * total);
     const qualified = iso(values) || frontline(values);
     if (names.some(k => !Number.isFinite(gains[k]) || gains[k] <= 0))
       return { message: "Could not estimate gym gains. Refresh the gym and try again." };
-    const peak = Math.max(...names.map(k => gains[k] || 1));
-    const weight = k => Math.max(0.01, build[k] + gap(k)) *
-      (0.75 + 0.25 * gains[k] / peak);
+    const shares = energyShares(values, build, names, gains, slots, cost, spent);
+    const previous = names.reduce((sum,k) => sum + (spent[k] || 0), 0);
+    // A bounded ordering preference gives high Steadfast stats earlier trains,
+    // while actual energy already spent prevents a bonus from taking every batch.
+    const priority = k => gap(k) < -0.1 ? 0 : (steadfast[k] || 0) / 20 +
+      (happy > 5500 ? 0.5 * Math.max(0, 1 - normal[k] / gains[k]) : 0);
+    const due = (k,i) => (previous / cost + i + 1) * shares[k] -
+      (spent[k] || 0) / cost - counts[k] + priority(k);
+    let stat;
     const counts = Object.fromEntries(names.map(k => [k, 0]));
     const projected = { ...values };
     const additions = Object.fromEntries(names.map(k => [k, 0]));
@@ -348,9 +399,11 @@ GM_addStyle(`
     function fits(k) {
       if (counts[k] >= limits[k]) return false;
       // Only this stat will be submitted. Never depend on later batches to dilute its share.
-      if (counts[k] && (skipAbove || values[k] * 10000 < basis(build[k]) * total)) {
+      if (counts[k] && (balanced || skipAbove || belowTarget(k))) {
         const added = additions[k];
-        if ((values[k] + added) * 10000 >= basis(build[k]) * (total + added)) return false;
+        const projectedGain = added + step(k, false);
+        if (balanced && (values[k] + projectedGain) * 10000 > (basis(build[k]) + 10) * (total + projectedGain)) return false;
+        if (!balanced && (values[k] + added) * 10000 >= basis(build[k]) * (total + added)) return false;
       }
       if (!protect || !qualified) return true;
       const after = { ...projected, [k]: projected[k] + step(k, true) };
@@ -362,20 +415,17 @@ GM_addStyle(`
     for (let i = 0; i < slots; i++) {
       const eligible = names.filter(fits);
       if (!eligible.length) break;
-      let pick;
-      if (!i && gap(eligible[0]) > 0) {
-        pick = eligible[0];
-      } else {
-        pick = eligible.reduce((a,b) => weight(b) / (counts[b] + 0.5) >
-          weight(a) / (counts[a] + 0.5) ? b : a);
-      }
+      // Only the first batch is submitted. Favor a safe shortfall during catch-up.
+      const deficits = !stat && !balanced ? eligible.filter(belowTarget) : [];
+      const pick = (deficits.length ? deficits : eligible).reduce((a,b) => due(b,i) > due(a,i) ? b : a);
+      if (!stat) stat = pick;
       counts[pick]++;
       projected[pick] += step(pick, true);
       additions[pick] += step(pick, false);
     }
-    const stat = names.find(k => counts[k]);
+
     if (!stat) return { message: "No estimated batch preserves the specialist cutoffs." + hint };
-    return { stat, batch: counts[stat], gain: additions[stat], counts, hint: (limited ? " Specialist cutoff applied." : "") + hint };
+    return { stat, shares, batch: counts[stat], gain: additions[stat], counts, hint: (limited ? " Specialist cutoff applied." : "") + hint };
   }
   // End planner.
   const id = name => document.getElementById(name);
@@ -423,6 +473,7 @@ GM_addStyle(`
         return;
       }
       snapshot = { energy: value, at: started, happy: data?.bars?.happy?.current,
+        steadfast: sfEnabled() ? factionBonuses(data?.perks?.faction) : null,
         gym: data?.gym?.name || "", gymId: String(data?.gym?.id ?? ""), requestedGym };
       refreshStats();
       if (prepare && latestStats && !pending) {
@@ -436,7 +487,7 @@ GM_addStyle(`
     try {
       GM_xmlhttpRequest({
         method: "GET", anonymous: true, redirect: "error", timeout: 10000,
-        url: "https://api.torn.com/v2/user?selections=bars,gym&comment=StatBuildTracker&timestamp=" + Math.floor(Date.now()/1000),
+        url: "https://api.torn.com/v2/user?selections=bars,gym" + (sfEnabled() ? ",perks" : "") + "&comment=StatBuildTracker&timestamp=" + Math.floor(Date.now()/1000),
         headers: { Authorization: "ApiKey " + apiKey },
         onload: finish, onerror: () => finish(), ontimeout: () => finish(), onabort: () => finish()
       });
@@ -478,6 +529,28 @@ GM_addStyle(`
       cost: unit(cost) ? cost : null, energy: currentEnergy() };
   }
 
+  const dayKey = "statBuildVerifiedEnergy";
+  function verifiedToday() {
+    const day = new Date().toISOString().slice(0,10);
+    let record;
+    try { record = JSON.parse(localStorage.getItem(dayKey)); } catch { /* ignore damaged data */ }
+    const spent = Object.fromEntries(statNames.map(k => {
+      const amount = record?.day === day ? record.spent?.[k] : 0;
+      return [k, Number.isSafeInteger(amount) && amount > 0 ? amount : 0];
+    }));
+    return { day, spent };
+  }
+
+  function creditBatch(p) {
+    const record = verifiedToday();
+    if (record.day !== p.day) return;
+    record.spent[p.stat] += p.cost * p.batch;
+    localStorage.setItem(dayKey, JSON.stringify(record));
+  }
+
+  const sfEnabled = () => localStorage.getItem("sbReadSteadfast") === "1";
+  const statLine = (obj, suffix) => statNames.map(k => (obj[k] || 0) + suffix).join(" / ");
+
   const modifiers = new Map();
   let waitTimer;
 
@@ -493,6 +566,7 @@ GM_addStyle(`
     if (!confirmed && sameGym && performance.now() - p.started < 15000) return;
     clearTimeout(waitTimer);
     pending = null;
+    if (p.fromTracker && confirmed && verifiedSpend) creditBatch(p);
     if (confirmed && verifiedSpend && p.canLearn) {
       const multiplier = delta / (p.batch * p.base);
       if (multiplier >= 0.5 && multiplier <= 3) modifiers.set(p.key, multiplier);
@@ -502,9 +576,9 @@ GM_addStyle(`
       "Result uncertain. Check your stats before planning again.";
   }
 
-  function beginAttempt(plan) {
+  function beginAttempt(plan, fromTracker = false) {
     invalidateEnergy();
-    pending = { ...plan, root: observedRoot, before: { ...latestStats.values }, started: performance.now() };
+    pending = { ...plan, fromTracker, root: observedRoot, before: { ...latestStats.values }, started: performance.now() };
     id("resultNotice").textContent = "";
     waitTimer = setTimeout(() => {
       if (pending && focused()) refreshStats();
@@ -516,20 +590,24 @@ GM_addStyle(`
     const row = lookupGym(api?.gym) || lookupGym(ctx.gym);
     const cost = ctx.cost || row?.[1] || null;
     const happy = Number.isFinite(api?.happy) && api.happy >= 0 ? api.happy : null;
-    const base = {}, gains = {}, keys = {};
+    const manual = manualBonuses(id("sbManualSF").value);
+    const steadfast = api?.steadfast || manual || {};
+    const source = api?.steadfast ? "API" : manual ? "manual" : "";
+    const base = {}, gains = {}, keys = {}, normal = {};
     function gainAt(k, value, upper) {
       const dots = row?.[statNames.indexOf(k)+2] || 10;
       const model = baseGain(value, happy ?? (upper ? 99999 : 5000), dots, cost || 50);
       const learned = modifiers.get(keys[k]);
-      if (!upper) return model * (learned ?? 1);
+      if (!upper) return model * (learned ?? (1 + (steadfast[k] || 0) / 100));
       return model * (learned ? Math.max(1.25, learned * 1.15) : 2);
     }
     for (const [i,k] of statNames.entries()) {
-      keys[k] = [row?.[0] || ctx.gym, cost, k].join("/");
+      keys[k] = [row?.[0] || ctx.gym, cost, k, steadfast[k] || 0].join("/");
       base[k] = baseGain(stats.values[k], happy ?? 5000, row?.[i+2] || 10, cost || 50);
       gains[k] = gainAt(k, stats.values[k], false);
+      normal[k] = baseGain(stats.values[k], 5025, row?.[i+2] || 10, cost || 50) * gains[k] / base[k];
     }
-    return { row, cost, happy, base, gains, gainAt, keys };
+    return { row, cost, happy, base, gains, gainAt, keys, normal, steadfast, source };
   }
 
   function happyJumpTip(stat, values, mode) {
@@ -585,7 +663,13 @@ GM_addStyle(`
       if (button.getClientRects().length && !button.matches(":disabled, [aria-disabled='true']") &&
           !button.closest("[hidden], [inert]")) (groups[k] ||= []).push(button);
     }
-    const {row, cost, happy, base, gains, gainAt, keys} = estimateTraining(stats, ctx);
+    const {row, cost, happy, base, gains, gainAt, keys, normal, steadfast, source} = estimateTraining(stats, ctx);
+    const {day, spent} = verifiedToday();
+    id("sbSF").disabled = id("sbManualSF").disabled = !!pending || reading;
+    id("sbEnergyDay").textContent = "Today (TCT) · verified E · " + statLine(spent, "");
+    id("sbBonus").textContent = source ? "Steadfast (" + source + ") · " + statLine(steadfast, "%") :
+      apiKey && sfEnabled() ? (apiKey && freshEnergy() != null ? "Steadfast unavailable · using gym estimates" : "Steadfast · checked when planning") :
+      "Steadfast · set in Settings";
     const energy = apiKey ? freshEnergy() : ctx.energy;
     const waiting = apiKey && energy == null;
     const energyLabel = apiKey ? (reading ? "Checking Torn API…" : apiError ||
@@ -622,13 +706,16 @@ GM_addStyle(`
       energy === 0 ? { message: "No energy available." } :
       energy == null && !Object.keys(limits).length ? { message: "Connect Torn API to read your energy." } :
       !cost && !slots ? { message: "Could not verify this gym's cost. Refresh the gym." } :
-      planTraining({ values: stats.values, build, limits, gains, gainAt, slots, protect, skipAbove });
+      planTraining({ values: stats.values, build, limits, gains, gainAt, slots, protect, skipAbove,
+        cost: cost || 1, spent, steadfast, normal, happy });
+    id("sbSplit").textContent = plan.counts && cost ?
+      "Current plan · " + statLine(Object.fromEntries(statNames.map(k => [k, (plan.counts[k] || 0) * cost])), "E") : "";
     const next = plan.stat, batch = plan.batch;
     const field = fields[next], button = groups[next]?.[0];
-    const signature = JSON.stringify([id("buildSelector").value, build, skipAbove, ctx, row?.[0], happy, energy, limits,
+    const signature = JSON.stringify([id("buildSelector").value, build, skipAbove, day, spent, steadfast, ctx, row?.[0], happy, energy, limits,
       stats.values, next, batch, field?.max, field?.min, field?.step]);
     recommendation = next && !pending ? { stat: next, batch, signature, button, field,
-      cost, live: ctx.energy, pageGym: ctx.identity, key: keys[next],
+      cost, day, live: ctx.energy, pageGym: ctx.identity, key: keys[next],
       base: base[next], canLearn: !!row && happy != null && !!cost } : null;
     if (preparedTrain && (!recommendation || preparedTrain.signature !== signature ||
         preparedTrain.button !== button || preparedTrain.field !== field || field.value !== String(batch) ||
@@ -874,6 +961,12 @@ GM_addStyle(`
               </div>
               <button type="button" id="buildPlanTraining">Plan training</button>
             </div>
+            <div class="sb-ledger">
+              <small>STR / DEF / SPD / DEX</small>
+              <span id="sbEnergyDay"></span>
+              <span id="sbSplit"></span>
+              <small id="sbBonus"></small>
+            </div>
             <small id="resultNotice" role="status"></small>
             <p id="happyJumpTip" hidden></p>
             <div id="statsDisplay"></div>
@@ -908,6 +1001,11 @@ GM_addStyle(`
             <div class="sb-options">
               <label>Happy-jump reminder <select id="jumpGuideline"><option value="standard">Standard · 400k per stat</option><option value="dvd">10★ Adult Novelties + eDVD · 800k per stat</option><option value="off">Off</option></select></label>
             <label><input type="checkbox" id="buildTrainingLock"> Lock other Train buttons</label>
+            <label><input type="checkbox" id="sbSF"> Read Steadfast from my Torn API perks when planning</label>
+            <label>Manual fallback % · STR / DEF / SPD / DEX
+              <input id="sbManualSF" type="text" placeholder="e.g. 10/15/20/5" maxlength="25">
+            </label>
+            <small id="sbManualHint">Optional · enter four whole percentages from 0 to 20.</small>
             <label><input type="checkbox" id="skipOverTarget"> Skip stats above target when planning</label>
               <div class="sb-actions">
                 <button type="button" id="energyConnect">Connect Torn API</button>
@@ -917,11 +1015,11 @@ GM_addStyle(`
               <table>
                 <caption>How this tracker uses your Torn API key</caption>
                 <tbody>
-                  <tr><th scope="row">Data storage</th><td>Local only. Readings expire after 15 seconds. Gain estimates stay in memory until reload.</td></tr>
+                  <tr><th scope="row">Data storage</th><td>Local only. Readings expire after 15 seconds. Gain estimates stay in memory until reload. Verified daily energy and manual bonuses stay in this browser.</td></tr>
                   <tr><th scope="row">Data sharing</th><td>Only you. No data goes to the developer or third parties.</td></tr>
                   <tr><th scope="row">Purpose of use</th><td>Read energy, happiness and active gym to estimate gains and plan your training.</td></tr>
                   <tr><th scope="row">Key storage and sharing</th><td>Saved in Tampermonkey for this script and sent only to api.torn.com. Disconnect to delete the saved key.</td></tr>
-                  <tr><th scope="row">Key access level</th><td>Minimal Access. Uses your own bars and gym on connection and when planning.</td></tr>
+                  <tr><th scope="row">Key access level</th><td>Minimal Access. Reads bars and gym on connection and when planning. Optional perks access reads Steadfast in the same request.</td></tr>
                 </tbody>
               </table>
               <button type="button" id="trackerEnterKey">Enter API key</button>
@@ -970,7 +1068,7 @@ GM_addStyle(`
     });
     id("trackerEnterKey").addEventListener("click", event => {
       if (!event.isTrusted || !focused() || pending || reading || id("trackerTerms").hidden) return;
-      const key = window.prompt("Enter a Torn Minimal Access key for energy, happiness and active gym. Stored in Tampermonkey and sent only to api.torn.com. Cancel to leave unchanged.");
+      const key = window.prompt("Enter a Torn Minimal Access key for energy, happiness, active gym and optional Steadfast perks. Stored in Tampermonkey and sent only to api.torn.com. Cancel to leave unchanged.");
       if (!key?.trim()) return;
       if (!/^[a-zA-Z0-9]{16}$/.test(key.trim())) {
         id("resultNotice").textContent = "Expected a 16-character Torn API key.";
@@ -1008,7 +1106,7 @@ GM_addStyle(`
       refreshStats();
       if (!latestStats || pending) return;
       if (previous && preparedTrain === previous && recommendation && previous.signature === recommendation.signature) {
-        beginAttempt(recommendation);
+        beginAttempt(recommendation, true);
         forwarding = previous.button;
         try { previous.button.click(); }
         finally { forwarding = null; refreshStats(); }
@@ -1019,6 +1117,23 @@ GM_addStyle(`
     });
     id("buildPlanTraining").addEventListener("keydown", e => {
       if (e.repeat) e.preventDefault();
+    });
+    const sf = id("sbSF"), manual = id("sbManualSF");
+    sf.checked = sfEnabled();
+    manual.value = localStorage.getItem("sbManualSteadfast") || "";
+    sf.addEventListener("change", () => {
+      localStorage.setItem("sbReadSteadfast", sf.checked ? "1" : "0");
+      invalidateEnergy();
+      resetTrainButton();
+      redraw();
+    });
+    manual.addEventListener("input", () => {
+      const valid = !manual.value.trim() || manualBonuses(manual.value);
+      id("sbManualHint").textContent = valid ? "Used when API bonuses are unavailable." :
+        "Enter four percentages from 0 to 20, e.g. 10/15/20/5. Invalid bonuses ignored.";
+      localStorage.setItem("sbManualSteadfast", valid ? manual.value : "");
+      resetTrainButton();
+      redraw();
     });
     const skip = id("skipOverTarget");
     skip.checked = localStorage.getItem("trackerSkipOverTarget") === "1";
