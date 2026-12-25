@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.20
+// @version      0.0.21
 // @description  Track your build, estimate gym gains and prepare a batch for manual confirmation.
 // @author       sLurpiixD
 // @license      GPL-3.0-only
@@ -134,7 +134,7 @@ GM_addStyle(`
   #statsContainer #jpPanel label { justify-content: space-between; margin-top: 6px; }
   #statsContainer #jpPanel input { width: 100px; }
   #statsContainer input[type=checkbox] { accent-color: var(--lime); margin: 0; }
-  #statsContainer #jpReport { white-space: pre-line; padding: 10px; margin: 10px 0; background: var(--inset); border-radius: 4px; }
+  #statsContainer #jpReport, #statsContainer #specialistReport { white-space: pre-line; padding: 10px; margin: 10px 0; background: var(--inset); border-radius: 4px; }
   #statsContainer #trackerTerms :is(th,td) { text-align: left; white-space: normal; }
   #statsContainer #trackerTerms th { width: 33%; }
   #statsContainer #trackerTerms caption { color: var(--lime); }
@@ -219,6 +219,8 @@ GM_addStyle(`
 
   // Planner: automatic build allocation.
   // Torn Wiki, Gym. Columns: name, energy, STR, DEF, SPD, DEX.
+  // Synced from torn-knowledge/data/gyms.json except Jail. Ratio gyms append rule and fee.
+  const gymSnapshot = "2026-12-16";
   const gyms = [
     ["Premier Fitness",5,2,2,2,2],
     ["Average Joes",5,2.4,2.8,2.4,2.4],
@@ -244,12 +246,12 @@ GM_addStyle(`
     ["Last Round",10,6.8,7,6.6,6.6],
     ["The Edge",10,6.8,7,7,6.8],
     ["George's",10,7.3,7.3,7.3,7.3],
-    ["Balboas Gym",25,0,7.5,0,7.5],
-    ["Frontline Fitness",25,7.5,0,7.5,0],
-    ["Gym 3000",50,8,0,0,0],
-    ["Mr. Isoyamas",50,0,8,0,0],
-    ["Total Rebound",50,0,0,8,0],
-    ["Elites",50,0,0,0,8],
+    ["Balboas Gym",25,0,7.5,0,7.5,"Cha Cha's Unlocked; Defense + Dexterity 25% higher than Strength + Speed.",50000000],
+    ["Frontline Fitness",25,7.5,0,7.5,0,"Cha Cha's Unlocked; Strength + Speed 25% higher than Dexterity + Defense",50000000],
+    ["Gym 3000",50,8,0,0,0,"George's unlocked; Strength 25% higher than your second highest stat",100000000],
+    ["Mr. Isoyamas",50,0,8,0,0,"George's unlocked; Defense 25% higher than your second highest stat",100000000],
+    ["Total Rebound",50,0,0,8,0,"George's unlocked; Speed 25% higher than your second highest stat",100000000],
+    ["Elites",50,0,0,0,8,"George's unlocked; Dexterity 25% higher than your second highest stat",100000000],
     ["The Sports Science Lab",25,9,9,9,9],
     ["Fight Club",10,10,10,10,10],
     ["Jail Gym (Crims Gym)",5,3.4,4.5,3.4,0],
@@ -285,6 +287,25 @@ GM_addStyle(`
   function dualBuild(build) {
     const units = Object.fromEntries(statNames.map(k => [k, basis(build[k])]));
     return iso(units) && frontline(units);
+  }
+
+  // A stat ratio alone cannot establish membership or progression.
+  function specialistReport(values, build) {
+    const target = Object.fromEntries(statNames.map(k => [k, basis(build[k])]));
+    const lines = [];
+    for (const name of ["Frontline Fitness", "Balboas Gym", "Mr. Isoyamas", "Gym 3000", "Total Rebound", "Elites"]) {
+      const row = lookupGym(name);
+      const trained = statNames.filter((k, i) => row[i + 2] > 0);
+      const other = statNames.filter(k => !trained.includes(k));
+      const sum = (v, keys) => keys.reduce((total,k) => total + v[k], 0);
+      const gap = v => 1.25 * (trained.length === 2 ? sum(v, other) : Math.max(...other.map(k => v[k]))) - sum(v, trained);
+      const missing = Math.ceil(gap(values));
+      const label = trained.map(k => k === "speed" ? "SPD" : k.slice(0,3).toUpperCase()).join(" + ");
+      const now = !sum(values, statNames) ? "unknown" : missing <= 0 ? "met" :
+        "+" + missing.toLocaleString("en-US") + " " + label + (trained.length > 1 ? " combined" : "");
+      lines.push(name + " · " + row[1] + "E · $" + row[7].toLocaleString("en-US") + "\nNow: " + now + " · Target ratio: " + (gap(target) <= 0 ? "met" : "short") + "\n" + row[6]);
+    }
+    return lines.join("\n\n");
   }
 
   // A single-stat gain can only reduce a ratio margin when its coefficient is negative.
@@ -971,6 +992,11 @@ GM_addStyle(`
             <p id="happyJumpTip" hidden></p>
             <div id="statsDisplay"></div>
           </div>
+          <details id="specialistPanel">
+            <summary>Specialist gyms <small>Current and target ratios</small></summary>
+            <small>Each gap assumes all other stats stay fixed. Check prerequisites and membership in Torn. Wiki snapshot <span id="gymSnapshot"></span>.</small>
+            <div id="specialistReport"></div>
+          </details>
           <details id="jpPanel">
               <summary>Job points <small>Preview company gains</small></summary>
               <label>Special <select id="jpSource">
@@ -1303,6 +1329,8 @@ GM_addStyle(`
   function updateStatsDisplay(stats, build, builds) {
     id("deleteBuild").hidden = Object.hasOwn(defaultBuilds, build);
     const targetStats = builds[build];
+    id("gymSnapshot").textContent = gymSnapshot;
+    id("specialistReport").textContent = validBuild(targetStats) ? specialistReport(stats.values, targetStats) : "";
     if (!validBuild(targetStats)) {
       id("deleteBuild").disabled = false;
       id("buildPlanTraining").disabled = true;
