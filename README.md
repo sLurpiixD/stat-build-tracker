@@ -17,6 +17,8 @@ Each batch needs your confirmation. The tracker never queues or retries training
 
 The comparison table shows current and target shares. **Gap (pp)** is the current share minus the target in percentage points. A negative gap means the stat is below target. On wider screens, the green bar shows current share and the white marker indicates the target.
 
+Open **Specialist gyms** to compare your current and target ratios across six gyms. Each shortfall assumes the other stats stay fixed. Training can affect several ratios at once. A passing ratio still requires the listed unlock and membership. The panel is informational and leaves planning and confirmation unchanged.
+
 Open **Settings** for the training lock, skip preference, happy-jump reminder and API connection. **Job points** opens the separate company gain preview.
 
 ## Custom builds
@@ -81,6 +83,10 @@ node tests/tracker.cjs
 ```
 
 The [tests](tests/tracker.cjs) simulate the gym and API without a Torn account. Keep the userscript filename and its update URLs stable for existing installations.
+
+### Refresh gym data
+
+The script bundles gym data from `torn-knowledge/data/gyms.json` based on the [Gym wiki](https://wiki.torn.com/wiki/Gym). There is no runtime download. Jail Gym remains a local fallback. To compare against a local copy of the shared file run `node tools/sync-gyms.cjs ../torn-knowledge/data/gyms.json`. Append `--write` to refresh, review the diff and run both checks above. Review changes to specialist rules manually before release.
 
 ## Credits and license
 
