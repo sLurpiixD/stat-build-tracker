@@ -480,3 +480,13 @@ nativeGym.refresh();
 check(nativeGym.ids.resultNotice.textContent.includes("+20"),"observe matching native train");
 check(!storage.getItem("statBuildVerifiedEnergy"),"exclude matching native train from tracker ledger");
 console.log("Batch tolerance, catch-up priority and native training checks passed");
+
+const report = new Function("statNames", source.slice(source.indexOf("  // Planner:"), source.indexOf("  // End planner")) +
+  "return specialistReport;")(names);
+check(layout.ids.specialistReport.textContent.includes("Frontline Fitness"), "specialist panel");
+check(report(values, build).match(/Now: met · Target ratio: met/g)?.length === 2, "dual ratio build");
+check(report(stats(50,40,0,0),build).startsWith("Frontline Fitness · 25E · $50,000,000\nNow: met"), "exact cutoff");
+check(report(stats(49,40,0,0),build).includes("+1 STR + SPD combined"), "combined shortfall");
+check(report(stats(50,0,40,0),build).includes("+63 DEF"), "single stat gap vs strongest other");
+check(report(stats(0),build).match(/Now: unknown/g)?.length === 6, "zero stats");
+console.log("Specialist ratio checks passed");
