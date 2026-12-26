@@ -529,3 +529,113 @@ marketRequest.onload({status:200,responseText:JSON.stringify({items:[
 check(view.simPrice3.value === "1300000" && view.simResults.textContent.includes("Dumbbells vs Goose Juice"), "preserve price edits and show SE");
 console.log("Training simulator and price checks passed");
 }
+
+{
+function openForecast(fixture, stat="Defense") {
+  fixture.ids.sbForecast.open=true;
+  fixture.ids.simStat.value=stat;
+  for (const [key,value] of Object.entries({Energy:550,Normal:5025,Jump:30000,Progress:50,Daily:650,XP:0,Voracity:50})) {
+    fixture.ids["sim"+key].value=value;
+    fixture.ids["sim"+key].checkValidity=()=>true;
+  }
+  fixture.ids.simPrice0.value="240000";
+  fixture.ids.simSE1.value="450000000";
+  fixture.ids.sbForecast.listeners.toggle();
+}
+const makeAPI = (gym="Apollo Gym") => {
+  let req, calls=0;
+  const fixture=browser(gym,{GM_getValue:()=>fakeKey, GM_xmlhttpRequest:r=>{req=r;calls++;}, GM_deleteValue(){}, GM_setValue(){}});
+  fixture.items.forEach((item,i)=>item.textContent=names[i]+" "+[620339,796972,579002,257913][i]);
+  return {fixture, request:()=>req, calls:()=>calls,
+    read:(faction,gymInfo={name:"Apollo Gym"})=>req.onload({status:200,responseText:JSON.stringify({
+      bars:{energy:{current:100},happy:{current:5025}},gym:gymInfo,perks:{faction}})})};
+};
+store.clear();
+const cached = makeAPI(), forecastView=cached.fixture;
+forecastView.ids.sbSF.checked=true;
+forecastView.ids.sbSF.listeners.change();
+openForecast(forecastView);
+check(forecastView.ids.simGain.textContent.includes("no verified Steadfast"),"unread bonus is labeled");
+forecastView.press();
+cached.read(["Increases defense gym gains by 20%"]);
+const gainLine=()=>forecastView.ids.simGain.textContent.split("\n")[1];
+const gainsFresh=gainLine(), pricesFresh=forecastView.ids.simResults.textContent;
+check(forecastView.ids.simGain.textContent.includes("×1.200") &&
+  forecastView.ids.simGain.textContent.includes("20% Steadfast (API)"),"fresh bonus and multiplier labeled");
+time+=16000;
+const reads=cached.calls(), submits=submissions;
+forecastView.ids.sbForecast.listeners.input();
+check(gainLine()===gainsFresh && forecastView.ids.simResults.textContent===pricesFresh &&
+  forecastView.ids.simGain.textContent.includes("last API read") &&
+  cached.calls()===reads,"forecast keeps bonus and economic calculations after energy expires without requests");
+forecastView.press();
+check(cached.calls()===reads+1 && submissions===submits && gainLine()===gainsFresh,
+  "expired energy still requires planning again; bonus retained while reading");
+cached.read(["Increases defense gym gains by 10%"]);
+check(gainLine()!==gainsFresh && forecastView.ids.simGain.textContent.includes("10% Steadfast (API)"),
+  "new API bonuses replace cached values");
+time+=16000;
+forecastView.press();
+cached.read([]);
+check(forecastView.ids.simGain.textContent.includes("no verified Steadfast") &&
+  forecastView.ids.simGain.textContent.includes("×1.000"),"missing perks clears old bonus");
+time+=16000;
+forecastView.press();
+cached.read(["Increases defense gym gains by 20%"]);
+forecastView.ids.sbSF.checked=false;
+forecastView.ids.sbSF.listeners.change();
+check(forecastView.ids.simGain.textContent.includes("×1.000"),"disable perk reading clears cached bonus");
+forecastView.ids.sbSF.checked=true;
+forecastView.ids.sbSF.listeners.change();
+check(forecastView.ids.simGain.textContent.includes("no verified Steadfast"),"re-enabling does not revive stale cache");
+forecastView.press();
+cached.read(["Increases defense gym gains by 20%"]);
+forecastView.ids.energyDisconnect.listeners.click({isTrusted:true});
+check(forecastView.ids.simGain.textContent.includes("×1.000"),"disconnect clears cached bonus");
+forecastView.ids.sbManualSF.value="0/15/0/0";
+forecastView.ids.sbManualSF.listeners.input();
+check(forecastView.ids.simGain.textContent.includes("15% Steadfast (manual)") &&
+  forecastView.ids.simGain.textContent.includes("×1.150"),"manual bonus labeled");
+
+store.clear();
+const numeric=makeAPI("17");
+openForecast(numeric.fixture);
+numeric.fixture.press();
+numeric.read([], {name:"Apollo Gym",id:17});
+check(numeric.fixture.ids.simGain.textContent.includes("Apollo Gym"),"numeric gym ID resolved by API");
+time+=16000;
+numeric.fixture.ids.sbForecast.listeners.input();
+check(numeric.fixture.ids.simGain.textContent.includes("Apollo Gym"),"matching gym identity stays usable in forecast");
+numeric.fixture.root.dataset.gymId="18";
+numeric.fixture.refresh();
+check(numeric.fixture.ids.simGain.textContent.includes("Confirm the active gym"),"cached gym never follows a gym switch");
+numeric.fixture.press();
+numeric.read([], {name:"Gun Shop",id:18});
+check(numeric.fixture.ids.simGain.textContent.includes("Gun Shop"),"new gym read replaces prior gym");
+numeric.fixture.root.dataset.gymId="Apollo Gym";
+numeric.fixture.refresh();
+check(numeric.fixture.ids.simGain.textContent.includes("Confirm the active gym"),"fresh API gym mismatch is rejected");
+time+=16000;
+numeric.fixture.ids.sbForecast.listeners.input();
+check(numeric.fixture.ids.simGain.textContent.includes("Apollo Gym"),"expired gym data does not block recognized page gym");
+
+const anonymousGym=makeAPI("");
+openForecast(anonymousGym.fixture);
+anonymousGym.fixture.press();
+anonymousGym.read([],{name:"Apollo Gym",id:17});
+check(anonymousGym.fixture.ids.simGain.textContent.includes("Apollo Gym"),"fresh lookup supports unknown page gym");
+time+=16000;
+anonymousGym.fixture.ids.sbForecast.listeners.input();
+check(anonymousGym.fixture.ids.simGain.textContent.includes("Confirm the active gym"),"do not reuse a gym without identifiable page context");
+
+store.clear();
+for (const alias of ["jail","crims","Jail Gym (Crims Gym)"]) {
+  const jail=browser(alias);
+  jail.root.dataset.energyPerTrain="5";
+  openForecast(jail);
+  jail.refresh();
+  check(jail.ids.simGain.textContent.includes("Jail Gym") && jail.ids.simGain.textContent.includes("110 trains"),
+    "recognized jail alias supports forecast");
+}
+console.log("Forecast cache, training freshness, gym identity and bonus source regression checks passed");
+}

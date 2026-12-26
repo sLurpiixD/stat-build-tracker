@@ -23,7 +23,7 @@ Open **Settings** for the training lock, skip preference, happy-jump reminder an
 
 ## Training simulator (0.0.22)
 
-Expand **Training simulator** in the gym. Select a trainable stat, enter a session budget and compare normal and elevated starting happiness. The model uses the detected gym, Steadfast or observed bonus, whole trains, increasing stats and an average 0.5 happiness loss per E. It assumes all energy goes to that stat before a happy reset. Inputs never submit a train or modify your plan.
+Expand **Training simulator** in the gym. Select a trainable stat, enter a session budget and compare normal and elevated starting happiness. The model uses the detected gym, Steadfast or observed bonus, whole trains, increasing stats and an average 0.5 happiness loss per E. It assumes all energy goes to that stat before a happy reset. Inputs never submit a train or modify your plan. Each estimate shows the multiplier and bonus source. The simulator retains the last successful Steadfast reading in memory for the current page session, even after the energy check expires. Cached bonuses show their age and may be stale; press Plan training to refresh them. A successful read without recognized bonuses, changing or disconnecting the key, disabling or enabling Read Steadfast, or reloading clears that cached bonus. Manual bonuses are used when API bonuses are unavailable. The simulator may also use the last detected API gym when the page gym identity still matches. Training confirmation still requires the original fresh energy check.
 
 For an unlock estimate, use your highest unlocked standard gym and enter current progress, average gym E per day and any extra gym XP percentage. The [Gym wiki](https://wiki.torn.com/wiki/Gym) lists approximate requirements. The estimate excludes membership fees.
 
@@ -75,7 +75,7 @@ For automatic energy, happiness and gym detection, open **Settings** and select 
 | Key storage | Saves the key in Tampermonkey and sends it only to `api.torn.com`. Disconnect to delete the saved key. Revoke it in Torn to disable it everywhere. |
 | Data sharing | No data goes to the developer or third parties. |
 | Local storage | Remembers builds, the selected build, the training lock, reminder and Steadfast preferences, optional manual bonuses and one day of verified energy totals. |
-| Temporary data | Gym readings expire after 15 seconds. Price inputs last until the panel is removed. Estimates and pending actions stay in memory until reload. |
+| Temporary data | Training readings expire after 15 seconds. The simulator keeps the last verified gym identity and Steadfast values in memory as labeled estimates until reload or clearing the API connection or perk setting. Price inputs last until the panel is removed. Estimates and pending actions stay in memory until reload. |
 
 ## Troubleshooting
 

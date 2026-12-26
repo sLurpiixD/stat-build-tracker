@@ -263,7 +263,7 @@ GM_addStyle(`
     if (!alias) return null;
     return gyms.find(row => normalize(row[0]).replace(/^the(?=sportsscience)/, "").replace(/gym$/, "") === alias)
       || (/^(?:mr)?isoyamas?$/.test(alias) ? gyms.find(row => row[0].includes("Isoyama")) : null)
-      || (/^(?:jail|crims)$/.test(alias) ? ["Jail Gym",5,3.4,4.5,3.4,0] : null);
+      || (/^(?:jail|crims)$/.test(alias) ? gyms.find(row => row[0] === "Jail Gym (Crims Gym)") : null);
   }
 
   function baseGain(value, happy, dots, cost) {
@@ -503,6 +503,8 @@ GM_addStyle(`
   const keyName = "trackerEnergyKey";
   let apiKey = GM_getValue(keyName, "");
   let snapshot = null;
+  // Keep read-only forecast context separate from the short-lived training snapshot.
+  let forecastReading = null;
   let reading = false;
   let requestId = 0;
   let apiError = "";
@@ -546,6 +548,8 @@ GM_addStyle(`
       snapshot = { energy: value, at: started, happy: data?.bars?.happy?.current,
         steadfast: sfEnabled() ? factionBonuses(data?.perks?.faction) : null,
         gym: data?.gym?.name || "", gymId: String(data?.gym?.id ?? ""), requestedGym };
+      forecastReading = { at: snapshot.at, steadfast: snapshot.steadfast,
+        gym: snapshot.gym, gymId: snapshot.gymId, requestedGym };
       refreshStats();
       if (prepare && latestStats && !pending) {
         lastAction = performance.now();
@@ -656,14 +660,18 @@ GM_addStyle(`
     }, 15100);
   }
 
-  function estimateTraining(stats, ctx) {
+  function estimateTraining(stats, ctx, forecast = false) {
     const api = apiKey && freshEnergy() != null ? snapshot : null;
-    const row = lookupGym(api?.gym) || lookupGym(ctx.gym);
+    const last = forecast && apiKey ? forecastReading : null;
+    const sameGym = last && ctx.gym && last.requestedGym === ctx.identity &&
+      (!ctx.gymId || !last.gymId || ctx.gymId === last.gymId);
+    const row = lookupGym(api?.gym) || lookupGym(ctx.gym) || (sameGym ? lookupGym(last.gym) : null);
     const cost = ctx.cost || row?.[1] || null;
     const happy = Number.isFinite(api?.happy) && api.happy >= 0 ? api.happy : null;
     const manual = manualBonuses(id("sbManualSF").value);
-    const steadfast = api?.steadfast || manual || {};
-    const source = api?.steadfast ? "API" : manual ? "manual" : "";
+    const cached = last && sfEnabled() ? last.steadfast : null;
+    const steadfast = api?.steadfast || cached || manual || {};
+    const source = api?.steadfast ? "API" : cached ? "last API read" : manual ? "manual" : "";
     const base = {}, gains = {}, keys = {}, normal = {};
     function gainAt(k, value, upper) {
       const dots = row?.[statNames.indexOf(k)+2] || 10;
@@ -1153,11 +1161,12 @@ GM_addStyle(`
     const output = id("simGain");
     id("simResults").textContent = "";
     const ctx = gymContext();
-    const {row, cost, gains, base} = estimateTraining(latestStats, ctx);
+    const {row, cost, gains, base, keys, steadfast, source} = estimateTraining(latestStats, ctx, true);
     const pageGym = lookupGym(ctx.gym);
-    if (!row || cost !== row[1] || (pageGym && row !== pageGym) ||
-        (apiKey && snapshot && (snapshot.requestedGym !== ctx.identity ||
-        (ctx.gymId && snapshot.gymId && snapshot.gymId !== ctx.gymId)))) {
+    const live = apiKey && freshEnergy() != null ? snapshot : null;
+    if (!row || cost !== row[1] || (pageGym && row[0] !== pageGym[0]) ||
+        (live && (live.requestedGym !== ctx.identity ||
+        (ctx.gymId && live.gymId && live.gymId !== ctx.gymId)))) {
       output.textContent = "Confirm the active gym via Plan training or wait for the gym to load.";
       return;
     }
@@ -1176,6 +1185,10 @@ GM_addStyle(`
     const [energy, normal, jump, progress, daily, xp, voracity] = inputs.map(node => node.valueAsNumber);
     const stat = latestStats.values[key];
     const factor = gains[key] / base[key];
+    const minutes = source === "last API read" ? Math.max(0, Math.floor((performance.now() - forecastReading.at) / 60000)) : 0;
+    const bonusLabel = source === "last API read" ? "last API read, " + (minutes ? minutes + " min ago" : "under 1 min ago") + "; refresh via Plan training" : source;
+    const bonus = source ? (steadfast[key] || 0) + "% Steadfast (" + bonusLabel + ")" : "no verified Steadfast bonus; use Settings to add one";
+    const factorLabel = (modifiers.has(keys[key]) ? "Observed multiplier" : "Modeled multiplier") + " ×" + factor.toFixed(3);
     const perE = value => baseGain(value, normal, dots, cost) * factor / cost;
     const simulate = happy => projectGain(stat, happy, dots, cost, factor, energy);
     const regular = simulate(normal), elevated = simulate(jump);
@@ -1184,6 +1197,7 @@ GM_addStyle(`
     output.textContent = [
       row[0] + " · " + dots + " dots · " + Math.floor(energy/cost) + " trains · " + energy%cost + "E left",
       "Normal +" + fmt(regular) + " · Jump +" + fmt(elevated) + " · Difference " + fmt(elevated - regular),
+      factorLabel + " · " + bonus,
       unlock ? unlock.name + " in ~" + fmt(unlock.energy) + "E (" + unlock.days + " days)" : "No next standard gym estimate"
     ].join("\n");
     const prices = Object.fromEntries(boosters.map(([name], i) => [name, id("simPrice" + i).valueAsNumber]));
@@ -1274,6 +1288,7 @@ GM_addStyle(`
         return;
       }
       invalidateEnergy();
+      forecastReading = null;
       modifiers.clear();
       apiKey = key.trim();
       id("trackerTerms").hidden = true;
@@ -1284,6 +1299,7 @@ GM_addStyle(`
     id("energyDisconnect").addEventListener("click", event => {
       if (!event.isTrusted || pending) return;
       invalidateEnergy();
+      forecastReading = null;
       id("trackerTerms").hidden = true;
       GM_deleteValue(keyName);
       apiKey = "";
@@ -1322,6 +1338,7 @@ GM_addStyle(`
     manual.value = localStorage.getItem("sbManualSteadfast") || "";
     sf.addEventListener("change", () => {
       localStorage.setItem("sbReadSteadfast", sf.checked ? "1" : "0");
+      forecastReading = null;
       invalidateEnergy();
       resetTrainButton();
       redraw();
