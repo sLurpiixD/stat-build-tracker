@@ -490,3 +490,152 @@ check(report(stats(49,40,0,0),build).includes("+1 STR + SPD combined"), "combine
 check(report(stats(50,0,40,0),build).includes("+63 DEF"), "single stat gap vs strongest other");
 check(report(stats(0),build).match(/Now: unknown/g)?.length === 6, "zero stats");
 console.log("Specialist ratio checks passed");
+
+{
+const forecast = new Function("statNames", source.slice(source.indexOf("  // Planner:"), source.indexOf("  // End planner")) +
+  "return {compareBoosters, projectGain, unlockEstimate, lookupGym, seThreshold, baseGain};")(names);
+const prices = {"Goose Juice":240000, "Munster":1200000, "Feathery Hotel Coupon":6000000, "Red Cow":-1};
+const ranked = forecast.compareBoosters(prices,50,30);
+check(ranked.length === 3 && ranked[0].energy === 8 && ranked[0].dailyCost === 2880000, "can rounding and daily cost");
+check(ranked[0].gainPerMillion === 1000 && ranked[1].gainPerMillion === 750, "gain divided by full price");
+check(ranked[2].dailyEnergy === 600, "coupon unaffected by Voracity");
+check(forecast.unlockEstimate(forecast.lookupGym("Apollo"),50,650,0).days === 25, "Apollo progress");
+check(forecast.unlockEstimate(forecast.lookupGym("Apollo"),50,650,30).energy === 12024, "XP boost");
+check(!forecast.unlockEstimate(forecast.lookupGym("George's"),0,650,0), "end of standard gyms");
+check(forecast.seThreshold(1000000,1000,()=>10) === 1000000, "SE marginal equality");
+const first = forecast.baseGain(30000,5000,6,10);
+check(Math.abs(forecast.projectGain(30000,5000,6,10,1,29) - first -
+  forecast.baseGain(30000+first,4995,6,10)) < 1e-8, "whole trains with changing happiness");
+let marketRequest;
+const view = browser("Apollo Gym",{GM_getValue:()=>fakeKey,GM_xmlhttpRequest:r=>marketRequest=r}).ids;
+view.sbForecast.open = true;
+view.simStat.value = "Strength";
+for (const [key,value] of Object.entries({Energy:550,Normal:5025,Jump:30000,Progress:50,Daily:650,XP:0,Voracity:50})) {
+  view["sim"+key].value = value;
+  view["sim"+key].checkValidity = () => true;
+}
+view.sbForecast.listeners.toggle();
+check(view.simGain.textContent.includes("Gun Shop") && !marketRequest,"simulation is local");
+view.simFetch.listeners.click({isTrusted:false});
+check(!marketRequest,"synthetic price request ignored");
+view.simFetch.listeners.click({isTrusted:true});
+check(marketRequest.url.includes("/v2/torn/items?") && !marketRequest.url.includes(fakeKey), "public values request");
+view.simPrice3.value = "1300000";
+marketRequest.onload({status:200,responseText:JSON.stringify({items:[
+  {name:"Can of Goose Juice", value:{market_price:240000}},
+  {name:"Can of Munster", value:{market_price:1200000}},
+  {name:"Dumbbells", value:{market_price:444000000}}
+]})});
+check(view.simPrice3.value === "1300000" && view.simResults.textContent.includes("Dumbbells vs Goose Juice"), "preserve price edits and show SE");
+console.log("Training simulator and price checks passed");
+}
+
+{
+function openForecast(fixture, stat="Defense") {
+  fixture.ids.sbForecast.open=true;
+  fixture.ids.simStat.value=stat;
+  for (const [key,value] of Object.entries({Energy:550,Normal:5025,Jump:30000,Progress:50,Daily:650,XP:0,Voracity:50})) {
+    fixture.ids["sim"+key].value=value;
+    fixture.ids["sim"+key].checkValidity=()=>true;
+  }
+  fixture.ids.simPrice0.value="240000";
+  fixture.ids.simSE1.value="450000000";
+  fixture.ids.sbForecast.listeners.toggle();
+}
+const makeAPI = (gym="Apollo Gym") => {
+  let req, calls=0;
+  const fixture=browser(gym,{GM_getValue:()=>fakeKey, GM_xmlhttpRequest:r=>{req=r;calls++;}, GM_deleteValue(){}, GM_setValue(){}});
+  fixture.items.forEach((item,i)=>item.textContent=names[i]+" "+[620339,796972,579002,257913][i]);
+  return {fixture, request:()=>req, calls:()=>calls,
+    read:(faction,gymInfo={name:"Apollo Gym"})=>req.onload({status:200,responseText:JSON.stringify({
+      bars:{energy:{current:100},happy:{current:5025}},gym:gymInfo,perks:{faction}})})};
+};
+store.clear();
+const cached = makeAPI(), forecastView=cached.fixture;
+forecastView.ids.sbSF.checked=true;
+forecastView.ids.sbSF.listeners.change();
+openForecast(forecastView);
+check(forecastView.ids.simGain.textContent.includes("no verified Steadfast"),"unread bonus is labeled");
+forecastView.press();
+cached.read(["Increases defense gym gains by 20%"]);
+const gainLine=()=>forecastView.ids.simGain.textContent.split("\n")[1];
+const gainsFresh=gainLine(), pricesFresh=forecastView.ids.simResults.textContent;
+check(forecastView.ids.simGain.textContent.includes("×1.200") &&
+  forecastView.ids.simGain.textContent.includes("20% Steadfast (API)"),"fresh bonus and multiplier labeled");
+time+=16000;
+const reads=cached.calls(), submits=submissions;
+forecastView.ids.sbForecast.listeners.input();
+check(gainLine()===gainsFresh && forecastView.ids.simResults.textContent===pricesFresh &&
+  forecastView.ids.simGain.textContent.includes("last API read") &&
+  cached.calls()===reads,"forecast keeps bonus and economic calculations after energy expires without requests");
+forecastView.press();
+check(cached.calls()===reads+1 && submissions===submits && gainLine()===gainsFresh,
+  "expired energy still requires planning again; bonus retained while reading");
+cached.read(["Increases defense gym gains by 10%"]);
+check(gainLine()!==gainsFresh && forecastView.ids.simGain.textContent.includes("10% Steadfast (API)"),
+  "new API bonuses replace cached values");
+time+=16000;
+forecastView.press();
+cached.read([]);
+check(forecastView.ids.simGain.textContent.includes("no verified Steadfast") &&
+  forecastView.ids.simGain.textContent.includes("×1.000"),"missing perks clears old bonus");
+time+=16000;
+forecastView.press();
+cached.read(["Increases defense gym gains by 20%"]);
+forecastView.ids.sbSF.checked=false;
+forecastView.ids.sbSF.listeners.change();
+check(forecastView.ids.simGain.textContent.includes("×1.000"),"disable perk reading clears cached bonus");
+forecastView.ids.sbSF.checked=true;
+forecastView.ids.sbSF.listeners.change();
+check(forecastView.ids.simGain.textContent.includes("no verified Steadfast"),"re-enabling does not revive stale cache");
+forecastView.press();
+cached.read(["Increases defense gym gains by 20%"]);
+forecastView.ids.energyDisconnect.listeners.click({isTrusted:true});
+check(forecastView.ids.simGain.textContent.includes("×1.000"),"disconnect clears cached bonus");
+forecastView.ids.sbManualSF.value="0/15/0/0";
+forecastView.ids.sbManualSF.listeners.input();
+check(forecastView.ids.simGain.textContent.includes("15% Steadfast (manual)") &&
+  forecastView.ids.simGain.textContent.includes("×1.150"),"manual bonus labeled");
+
+store.clear();
+const numeric=makeAPI("17");
+openForecast(numeric.fixture);
+numeric.fixture.press();
+numeric.read([], {name:"Apollo Gym",id:17});
+check(numeric.fixture.ids.simGain.textContent.includes("Apollo Gym"),"numeric gym ID resolved by API");
+time+=16000;
+numeric.fixture.ids.sbForecast.listeners.input();
+check(numeric.fixture.ids.simGain.textContent.includes("Apollo Gym"),"matching gym identity stays usable in forecast");
+numeric.fixture.root.dataset.gymId="18";
+numeric.fixture.refresh();
+check(numeric.fixture.ids.simGain.textContent.includes("Confirm the active gym"),"cached gym never follows a gym switch");
+numeric.fixture.press();
+numeric.read([], {name:"Gun Shop",id:18});
+check(numeric.fixture.ids.simGain.textContent.includes("Gun Shop"),"new gym read replaces prior gym");
+numeric.fixture.root.dataset.gymId="Apollo Gym";
+numeric.fixture.refresh();
+check(numeric.fixture.ids.simGain.textContent.includes("Confirm the active gym"),"fresh API gym mismatch is rejected");
+time+=16000;
+numeric.fixture.ids.sbForecast.listeners.input();
+check(numeric.fixture.ids.simGain.textContent.includes("Apollo Gym"),"expired gym data does not block recognized page gym");
+
+const anonymousGym=makeAPI("");
+openForecast(anonymousGym.fixture);
+anonymousGym.fixture.press();
+anonymousGym.read([],{name:"Apollo Gym",id:17});
+check(anonymousGym.fixture.ids.simGain.textContent.includes("Apollo Gym"),"fresh lookup supports unknown page gym");
+time+=16000;
+anonymousGym.fixture.ids.sbForecast.listeners.input();
+check(anonymousGym.fixture.ids.simGain.textContent.includes("Confirm the active gym"),"do not reuse a gym without identifiable page context");
+
+store.clear();
+for (const alias of ["jail","crims","Jail Gym (Crims Gym)"]) {
+  const jail=browser(alias);
+  jail.root.dataset.energyPerTrain="5";
+  openForecast(jail);
+  jail.refresh();
+  check(jail.ids.simGain.textContent.includes("Jail Gym") && jail.ids.simGain.textContent.includes("110 trains"),
+    "recognized jail alias supports forecast");
+}
+console.log("Forecast cache, training freshness, gym identity and bonus source regression checks passed");
+}

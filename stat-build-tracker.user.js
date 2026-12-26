@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.21
+// @version      0.0.22
 // @description  Track your build, estimate gym gains and prepare a batch for manual confirmation.
 // @author       sLurpiixD
 // @license      GPL-3.0-only
@@ -134,7 +134,8 @@ GM_addStyle(`
   #statsContainer #jpPanel label { justify-content: space-between; margin-top: 6px; }
   #statsContainer #jpPanel input { width: 100px; }
   #statsContainer input[type=checkbox] { accent-color: var(--lime); margin: 0; }
-  #statsContainer #jpReport, #statsContainer #specialistReport { white-space: pre-line; padding: 10px; margin: 10px 0; background: var(--inset); border-radius: 4px; }
+  #statsContainer #sbForecast input { width: 116px; max-width: 100%; }
+  #statsContainer #simGain, #statsContainer #simResults, #statsContainer #jpReport, #statsContainer #specialistReport { white-space: pre-line; padding: 10px; margin: 10px 0; background: var(--inset); border-radius: 4px; }
   #statsContainer #trackerTerms :is(th,td) { text-align: left; white-space: normal; }
   #statsContainer #trackerTerms th { width: 33%; }
   #statsContainer #trackerTerms caption { color: var(--lime); }
@@ -262,7 +263,7 @@ GM_addStyle(`
     if (!alias) return null;
     return gyms.find(row => normalize(row[0]).replace(/^the(?=sportsscience)/, "").replace(/gym$/, "") === alias)
       || (/^(?:mr)?isoyamas?$/.test(alias) ? gyms.find(row => row[0].includes("Isoyama")) : null)
-      || (/^(?:jail|crims)$/.test(alias) ? ["Jail Gym",5,3.4,4.5,3.4,0] : null);
+      || (/^(?:jail|crims)$/.test(alias) ? gyms.find(row => row[0] === "Jail Gym (Crims Gym)") : null);
   }
 
   function baseGain(value, happy, dots, cost) {
@@ -271,6 +272,55 @@ GM_addStyle(`
     const stat = value <= 5e7 ? value : 5e7 + 0.26 * (value - 5e7) / Math.log(value);
     return Math.max(0.01, dots * cost * ((3.480061091e-7 * Math.log(h) +
       3.091619094e-6) * stat + 6.82775184551527e-5 * h - 0.0301431777));
+  }
+
+  // Estimated energy to the next standard gym, in the same order as gyms.
+  const nextEnergy = [200,500,1000,2000,2750,3000,3500,4000,6000,7000,8000,11000,
+    12420,18000,18100,24140,31260,36610,46640,56520,67775,84535,106305];
+  const boosters = [["Goose Juice",5],["Damp Valley",10],["Crocozade",15],
+    ["Munster",20],["Santa Shooters",20],["Red Cow",25],["Rockstar Rudolph",25],
+    ["Taurine Elite",30],["X-MASS",30],["Feathery Hotel Coupon",150]];
+  const enhancers = ["Dumbbells","Boxing Gloves","Skateboard","Parachute"];
+
+  function projectGain(value, happy, dots, cost, multiplier, budget) {
+    let stat = value;
+    for (let i = 0; i < Math.floor(budget / cost); i++) {
+      stat += baseGain(stat, happy, dots, cost) * multiplier;
+      happy = Math.max(0, happy - cost / 2);
+    }
+    return stat - value;
+  }
+
+  function compareBoosters(prices, voracity, gainPerE) {
+    return boosters.flatMap(([name, base]) => {
+      const price = prices[name];
+      if (!Number.isSafeInteger(price) || price <= 0) return [];
+      const coupon = base === 150;
+      const energy = coupon ? base : Math.round(base * (100 + voracity) / 100);
+      const count = coupon ? 4 : 12;
+      return [{name, energy, unit: price / energy, dailyCost: price * count,
+        dailyEnergy: energy * count, gainPerMillion: gainPerE * energy * 1e6 / price}];
+    }).sort((a,b) => a.unit - b.unit);
+  }
+
+  // Compare a marginal 1% SE to the cost of the same expected gain from energy.
+  function seThreshold(price, costPerE, gainPerE) {
+    const efficient = stat => stat * 0.01 * costPerE >= price * gainPerE(stat);
+    let lo = 0, hi = 1e13;
+    if (!efficient(hi)) return null;
+    while (hi - lo > 1) {
+      const mid = Math.floor((hi + lo) / 2);
+      if (efficient(mid)) hi = mid;
+      else lo = mid;
+    }
+    return hi;
+  }
+
+  function unlockEstimate(row, progress, daily, xp) {
+    const i = gyms.indexOf(row);
+    if (!nextEnergy[i]) return null;
+    const energy = Math.ceil(nextEnergy[i] * (100 - progress) / (100 + xp));
+    return {name: gyms[i+1][0], energy, days: Math.ceil(energy / daily)};
   }
 
   const iso = v => v.defense >= 1.25 * Math.max(v.strength, v.speed, v.dexterity);
@@ -453,6 +503,8 @@ GM_addStyle(`
   const keyName = "trackerEnergyKey";
   let apiKey = GM_getValue(keyName, "");
   let snapshot = null;
+  // Keep read-only forecast context separate from the short-lived training snapshot.
+  let forecastReading = null;
   let reading = false;
   let requestId = 0;
   let apiError = "";
@@ -496,6 +548,8 @@ GM_addStyle(`
       snapshot = { energy: value, at: started, happy: data?.bars?.happy?.current,
         steadfast: sfEnabled() ? factionBonuses(data?.perks?.faction) : null,
         gym: data?.gym?.name || "", gymId: String(data?.gym?.id ?? ""), requestedGym };
+      forecastReading = { at: snapshot.at, steadfast: snapshot.steadfast,
+        gym: snapshot.gym, gymId: snapshot.gymId, requestedGym };
       refreshStats();
       if (prepare && latestStats && !pending) {
         lastAction = performance.now();
@@ -606,14 +660,18 @@ GM_addStyle(`
     }, 15100);
   }
 
-  function estimateTraining(stats, ctx) {
+  function estimateTraining(stats, ctx, forecast = false) {
     const api = apiKey && freshEnergy() != null ? snapshot : null;
-    const row = lookupGym(api?.gym) || lookupGym(ctx.gym);
+    const last = forecast && apiKey ? forecastReading : null;
+    const sameGym = last && ctx.gym && last.requestedGym === ctx.identity &&
+      (!ctx.gymId || !last.gymId || ctx.gymId === last.gymId);
+    const row = lookupGym(api?.gym) || lookupGym(ctx.gym) || (sameGym ? lookupGym(last.gym) : null);
     const cost = ctx.cost || row?.[1] || null;
     const happy = Number.isFinite(api?.happy) && api.happy >= 0 ? api.happy : null;
     const manual = manualBonuses(id("sbManualSF").value);
-    const steadfast = api?.steadfast || manual || {};
-    const source = api?.steadfast ? "API" : manual ? "manual" : "";
+    const cached = last && sfEnabled() ? last.steadfast : null;
+    const steadfast = api?.steadfast || cached || manual || {};
+    const source = api?.steadfast ? "API" : cached ? "last API read" : manual ? "manual" : "";
     const base = {}, gains = {}, keys = {}, normal = {};
     function gainAt(k, value, upper) {
       const dots = row?.[statNames.indexOf(k)+2] || 10;
@@ -672,6 +730,7 @@ GM_addStyle(`
     const ctx = gymContext();
     if (review) guided = true;
     finishAttempt(stats, ctx);
+    renderForecast();
     id("deleteBuild").disabled = !!pending;
     id("buildSelector").disabled = !!pending;
     id("createBuild").disabled = !!pending;
@@ -1022,6 +1081,32 @@ GM_addStyle(`
               <div id="jpReport" role="status"></div>
               <small>Ratio checks only. Verify unlocks and stars in Torn. Gains vary. Recheck after small batches. Manual redemption only.</small>
             </details>
+          <details id="sbForecast">
+            <summary>Training simulator <small>Happy jumps, gym unlocks and booster prices</small></summary>
+            <div class="sb-options">
+              <label>Stat <select id="simStat"><option>Strength</option><option>Defense</option><option>Speed</option><option>Dexterity</option></select></label>
+              <label>Session E <input id="simEnergy" type="number" min="1" max="10000" value="550"></label>
+              <label>Normal happy <input id="simNormal" type="number" min="0" max="99999" value="5025"></label>
+              <label>Jump happy <input id="simJump" type="number" min="0" max="99999" value="30000"></label>
+              <label>Gym progress % <input id="simProgress" type="number" min="0" max="100" step="any" value="0"></label>
+              <label>Gym E/day <input id="simDaily" type="number" min="1" max="10000" value="650"></label>
+              <label>Extra gym XP % <input id="simXP" type="number" min="0" max="100" value="0"></label>
+              <label>Can Voracity % <input id="simVoracity" type="number" min="0" max="50" step="5" value="0"></label>
+            </div>
+            <div id="simGain" role="status"></div>
+            <small>Use your highest unlocked standard gym for progress. Estimates assume average happy loss and one stat for the entire session. These inputs never change your plan.</small>
+            <details>
+              <summary>Prices per item ($)</summary>
+              <button type="button" id="simFetch">Fill from Torn market values</button>
+              <div id="simStatus" role="status"></div>
+              <div class="sb-options">
+                ${boosters.map(([name], i) => `<label>${name}<input id="simPrice${i}" type="number" min="1" max="1000000000000"></label>`).join("")}
+                ${enhancers.map((name, i) => `<label>${name}<input id="simSE${i}" type="number" min="1" max="1000000000000"></label>`).join("")}
+              </div>
+            </details>
+            <div id="simResults"></div>
+            <small>24h of base cooldown, full coupon refill and no event bonuses. Stat/$ uses the next train at normal happy. SE estimates ignore cooldown opportunity cost. Prices stay in this panel only.</small>
+          </details>
           <details id="sbSettings">
             <summary>Settings <small>Training lock, reminders and Torn API</small></summary>
             <div class="sb-options">
@@ -1045,7 +1130,7 @@ GM_addStyle(`
                   <tr><th scope="row">Data sharing</th><td>Only you. No data goes to the developer or third parties.</td></tr>
                   <tr><th scope="row">Purpose of use</th><td>Read energy, happiness and active gym to estimate gains and plan your training.</td></tr>
                   <tr><th scope="row">Key storage and sharing</th><td>Saved in Tampermonkey for this script and sent only to api.torn.com. Disconnect to delete the saved key.</td></tr>
-                  <tr><th scope="row">Key access level</th><td>Minimal Access. Reads bars and gym on connection and when planning. Optional perks access reads Steadfast in the same request.</td></tr>
+                  <tr><th scope="row">Key access level</th><td>Minimal Access. Reads bars and gym on connection and when planning. Optional perks access reads Steadfast in the same request. Fill from Torn requests public item market values only when clicked.</td></tr>
                 </tbody>
               </table>
               <button type="button" id="trackerEnterKey">Enter API key</button>
@@ -1071,7 +1156,109 @@ GM_addStyle(`
  
     updateStatsDisplay(stats, buildSelector.value, builds);
   }
+  function renderForecast() {
+    if (!id("sbForecast").open || !latestStats) return;
+    const output = id("simGain");
+    id("simResults").textContent = "";
+    const ctx = gymContext();
+    const {row, cost, gains, base, keys, steadfast, source} = estimateTraining(latestStats, ctx, true);
+    const pageGym = lookupGym(ctx.gym);
+    const live = apiKey && freshEnergy() != null ? snapshot : null;
+    if (!row || cost !== row[1] || (pageGym && row[0] !== pageGym[0]) ||
+        (live && (live.requestedGym !== ctx.identity ||
+        (ctx.gymId && live.gymId && live.gymId !== ctx.gymId)))) {
+      output.textContent = "Confirm the active gym via Plan training or wait for the gym to load.";
+      return;
+    }
+    const key = id("simStat").value.toLowerCase();
+    const index = statNames.indexOf(key);
+    const dots = row[index + 2];
+    if (index < 0 || !dots) {
+      output.textContent = "Select a stat available at " + row[0] + ".";
+      return;
+    }
+    const inputs = ["Energy","Normal","Jump","Progress","Daily","XP","Voracity"].map(k => id("sim" + k));
+    if (inputs.some(node => !node.value || !node.checkValidity())) {
+      output.textContent = "Check the simulation inputs and their allowed ranges.";
+      return;
+    }
+    const [energy, normal, jump, progress, daily, xp, voracity] = inputs.map(node => node.valueAsNumber);
+    const stat = latestStats.values[key];
+    const factor = gains[key] / base[key];
+    const minutes = source === "last API read" ? Math.max(0, Math.floor((performance.now() - forecastReading.at) / 60000)) : 0;
+    const bonusLabel = source === "last API read" ? "last API read, " + (minutes ? minutes + " min ago" : "under 1 min ago") + "; refresh via Plan training" : source;
+    const bonus = source ? (steadfast[key] || 0) + "% Steadfast (" + bonusLabel + ")" : "no verified Steadfast bonus; use Settings to add one";
+    const factorLabel = (modifiers.has(keys[key]) ? "Observed multiplier" : "Modeled multiplier") + " ×" + factor.toFixed(3);
+    const perE = value => baseGain(value, normal, dots, cost) * factor / cost;
+    const simulate = happy => projectGain(stat, happy, dots, cost, factor, energy);
+    const regular = simulate(normal), elevated = simulate(jump);
+    const unlock = unlockEstimate(row, progress, daily, xp);
+    const fmt = value => Math.round(value).toLocaleString("en-US");
+    output.textContent = [
+      row[0] + " · " + dots + " dots · " + Math.floor(energy/cost) + " trains · " + energy%cost + "E left",
+      "Normal +" + fmt(regular) + " · Jump +" + fmt(elevated) + " · Difference " + fmt(elevated - regular),
+      factorLabel + " · " + bonus,
+      unlock ? unlock.name + " in ~" + fmt(unlock.energy) + "E (" + unlock.days + " days)" : "No next standard gym estimate"
+    ].join("\n");
+    const prices = Object.fromEntries(boosters.map(([name], i) => [name, id("simPrice" + i).valueAsNumber]));
+    const ranking = compareBoosters(prices, voracity, perE(stat));
+    const se = id("simSE" + index).valueAsNumber;
+    const lines = ranking.map(item => item.name + " · $" + fmt(item.unit) + "/E · " +
+      item.dailyEnergy + "E for $" + fmt(item.dailyCost) + "/day · " +
+      item.gainPerMillion.toFixed(2) + " stat/$1m");
+    if (ranking.length && Number.isSafeInteger(se) && se > 0) {
+      const threshold = seThreshold(se, ranking[0].unit, perE);
+      lines.unshift(enhancers[index] + " vs " + ranking[0].name + " · " +
+        (threshold ? "estimated break-even near " + fmt(threshold) + " " + key : "no break-even through 10T"));
+    }
+    id("simResults").textContent = lines.join("\n") || "Enter prices to compare boosters and the selected stat enhancer.";
+  }
+
+  function fetchBoosterPrices(event) {
+    if (!event.isTrusted || !focused() || id("simFetch").disabled) return;
+    const status = id("simStatus");
+    if (!apiKey) {
+      status.textContent = "Connect Torn API in Settings or enter prices manually.";
+      return;
+    }
+    const button = id("simFetch");
+    const key = apiKey;
+    const fields = [...boosters.map(([name], i) => [i === 9 ? name : "Can of " + name, id("simPrice" + i)]),
+      ...enhancers.map((name, i) => [name, id("simSE" + i)])];
+    const previous = fields.map(([,node]) => node.value);
+    button.disabled = true;
+    status.textContent = "Checking item values…";
+    function finish(response) {
+      button.disabled = false;
+      status.textContent = "Prices unavailable. Enter them manually.";
+      if (response?.status !== 200 || !button.isConnected || key !== apiKey) return;
+      let items;
+      try { items = JSON.parse(response.responseText).items; } catch { return; }
+      if (!Array.isArray(items)) return;
+      const prices = new Map(items.map(item => [item?.name, item?.value?.market_price]));
+      let count = 0;
+      fields.forEach(([name,node], i) => {
+        const price = prices.get(name);
+        if (node.value === previous[i] && Number.isSafeInteger(price) && price > 0) {
+          node.value = price;
+          count++;
+        }
+      });
+      status.textContent = count + "/" + fields.length + " values updated. Other prices unchanged.";
+      renderForecast();
+    }
+    try {
+      GM_xmlhttpRequest({method:"GET", anonymous:true, redirect:"error", timeout:15000,
+        url:"https://api.torn.com/v2/torn/items?comment=StatBuildTracker",
+        headers:{Authorization:"ApiKey " + key},
+        onload:finish, onerror:() => finish(), onabort:() => finish(), ontimeout:() => finish()});
+    } catch { finish(); }
+  }
+
   function setupEventListeners() {
+    id("sbForecast").addEventListener("input", renderForecast);
+    id("sbForecast").addEventListener("toggle", renderForecast);
+    id("simFetch").addEventListener("click", fetchBoosterPrices);
     const buildSelector = document.getElementById("buildSelector");
  
     id("jpPanel").addEventListener("input", event => {
@@ -1101,6 +1288,7 @@ GM_addStyle(`
         return;
       }
       invalidateEnergy();
+      forecastReading = null;
       modifiers.clear();
       apiKey = key.trim();
       id("trackerTerms").hidden = true;
@@ -1111,6 +1299,7 @@ GM_addStyle(`
     id("energyDisconnect").addEventListener("click", event => {
       if (!event.isTrusted || pending) return;
       invalidateEnergy();
+      forecastReading = null;
       id("trackerTerms").hidden = true;
       GM_deleteValue(keyName);
       apiKey = "";
@@ -1149,6 +1338,7 @@ GM_addStyle(`
     manual.value = localStorage.getItem("sbManualSteadfast") || "";
     sf.addEventListener("change", () => {
       localStorage.setItem("sbReadSteadfast", sf.checked ? "1" : "0");
+      forecastReading = null;
       invalidateEnergy();
       resetTrainButton();
       redraw();

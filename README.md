@@ -21,6 +21,16 @@ Open **Specialist gyms** to compare your current and target ratios across six gy
 
 Open **Settings** for the training lock, skip preference, happy-jump reminder and API connection. **Job points** opens the separate company gain preview.
 
+## Training simulator (0.0.22)
+
+Expand **Training simulator** in the gym. Select a trainable stat, enter a session budget and compare normal and elevated starting happiness. The model uses the detected gym, Steadfast or observed bonus, whole trains, increasing stats and an average 0.5 happiness loss per E. It assumes all energy goes to that stat before a happy reset. Inputs never submit a train or modify your plan. Each estimate shows the multiplier and bonus source. The simulator retains the last successful Steadfast reading in memory for the current page session, even after the energy check expires. Cached bonuses show their age and may be stale; press Plan training to refresh them. A successful read without recognized bonuses, changing or disconnecting the key, disabling or enabling Read Steadfast, or reloading clears that cached bonus. Manual bonuses are used when API bonuses are unavailable. The simulator may also use the last detected API gym when the page gym identity still matches. Training confirmation still requires the original fresh energy check.
+
+For an unlock estimate, use your highest unlocked standard gym and enter current progress, average gym E per day and any extra gym XP percentage. The [Gym wiki](https://wiki.torn.com/wiki/Gym) lists approximate requirements. The estimate excludes membership fees.
+
+Under **Prices per item**, enter dollar prices or press **Fill from Torn market values** to replace them with public item values from Torn. These are reference values, not current listings. Prices remain editable. Set your [can bonus](https://wiki.torn.com/wiki/Energy_Drink) explicitly (default 0%). Ranking uses cost per E and marginal gain per million dollars, accounting for all energy and all spending. Daily totals assume twelve cans or four full 150E coupons. No special events, books or job cooldown changes are modeled.
+
+Add the matching [stat enhancer](https://wiki.torn.com/wiki/Stat_Enhancer) price to estimate when 1% of that stat costs less via the enhancer than via the cheapest entered booster. This compares marginal gains at normal happiness, ignores cooldown tradeoffs, and extrapolates the approximate post-50M curve. It is not a purchase recommendation.
+
 ## Custom builds
 
 Select **Add build** and use a unique name and percentages from 0 to 100 with up to two decimal places. Select a saved build and press **Delete custom build** beside **Add build** to remove it. Confirming cancels any prepared batch and selects Balanced. Presets cannot be deleted. Version 0.0.17 corrects the 24.68% component of the four Baldr presets to 24.70% so each totals 100%.
@@ -61,11 +71,11 @@ For automatic energy, happiness and gym detection, open **Settings** and select 
 
 | Topic | What the tracker does |
 | --- | --- |
-| Access and purpose | Requests your own `bars` and `gym` and, only when enabled, `perks` for faction gym bonuses from Torn API v2 when connecting or planning. No background polling. |
+| Access and purpose | Requests your own `bars` and `gym` and, only when enabled, `perks` for faction gym bonuses from Torn API v2 when connecting or planning. The optional price button requests public item values from Torn v2 `torn/items`. No background polling. |
 | Key storage | Saves the key in Tampermonkey and sends it only to `api.torn.com`. Disconnect to delete the saved key. Revoke it in Torn to disable it everywhere. |
 | Data sharing | No data goes to the developer or third parties. |
 | Local storage | Remembers builds, the selected build, the training lock, reminder and Steadfast preferences, optional manual bonuses and one day of verified energy totals. |
-| Temporary data | API readings expire after 15 seconds. Estimates and pending actions stay in memory until reload. |
+| Temporary data | Training readings expire after 15 seconds. The simulator keeps the last verified gym identity and Steadfast values in memory as labeled estimates until reload or clearing the API connection or perk setting. Price inputs last until the panel is removed. Estimates and pending actions stay in memory until reload. |
 
 ## Troubleshooting
 
