@@ -490,3 +490,42 @@ check(report(stats(49,40,0,0),build).includes("+1 STR + SPD combined"), "combine
 check(report(stats(50,0,40,0),build).includes("+63 DEF"), "single stat gap vs strongest other");
 check(report(stats(0),build).match(/Now: unknown/g)?.length === 6, "zero stats");
 console.log("Specialist ratio checks passed");
+
+{
+const forecast = new Function("statNames", source.slice(source.indexOf("  // Planner:"), source.indexOf("  // End planner")) +
+  "return {compareBoosters, projectGain, unlockEstimate, lookupGym, seThreshold, baseGain};")(names);
+const prices = {"Goose Juice":240000, "Munster":1200000, "Feathery Hotel Coupon":6000000, "Red Cow":-1};
+const ranked = forecast.compareBoosters(prices,50,30);
+check(ranked.length === 3 && ranked[0].energy === 8 && ranked[0].dailyCost === 2880000, "can rounding and daily cost");
+check(ranked[0].gainPerMillion === 1000 && ranked[1].gainPerMillion === 750, "gain divided by full price");
+check(ranked[2].dailyEnergy === 600, "coupon unaffected by Voracity");
+check(forecast.unlockEstimate(forecast.lookupGym("Apollo"),50,650,0).days === 25, "Apollo progress");
+check(forecast.unlockEstimate(forecast.lookupGym("Apollo"),50,650,30).energy === 12024, "XP boost");
+check(!forecast.unlockEstimate(forecast.lookupGym("George's"),0,650,0), "end of standard gyms");
+check(forecast.seThreshold(1000000,1000,()=>10) === 1000000, "SE marginal equality");
+const first = forecast.baseGain(30000,5000,6,10);
+check(Math.abs(forecast.projectGain(30000,5000,6,10,1,29) - first -
+  forecast.baseGain(30000+first,4995,6,10)) < 1e-8, "whole trains with changing happiness");
+let marketRequest;
+const view = browser("Apollo Gym",{GM_getValue:()=>fakeKey,GM_xmlhttpRequest:r=>marketRequest=r}).ids;
+view.sbForecast.open = true;
+view.simStat.value = "Strength";
+for (const [key,value] of Object.entries({Energy:550,Normal:5025,Jump:30000,Progress:50,Daily:650,XP:0,Voracity:50})) {
+  view["sim"+key].value = value;
+  view["sim"+key].checkValidity = () => true;
+}
+view.sbForecast.listeners.toggle();
+check(view.simGain.textContent.includes("Gun Shop") && !marketRequest,"simulation is local");
+view.simFetch.listeners.click({isTrusted:false});
+check(!marketRequest,"synthetic price request ignored");
+view.simFetch.listeners.click({isTrusted:true});
+check(marketRequest.url.includes("/v2/torn/items?") && !marketRequest.url.includes(fakeKey), "public values request");
+view.simPrice3.value = "1300000";
+marketRequest.onload({status:200,responseText:JSON.stringify({items:[
+  {name:"Can of Goose Juice", value:{market_price:240000}},
+  {name:"Can of Munster", value:{market_price:1200000}},
+  {name:"Dumbbells", value:{market_price:444000000}}
+]})});
+check(view.simPrice3.value === "1300000" && view.simResults.textContent.includes("Dumbbells vs Goose Juice"), "preserve price edits and show SE");
+console.log("Training simulator and price checks passed");
+}
