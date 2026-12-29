@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.22
-// @description  Track your build, estimate gym gains and prepare a batch for manual confirmation.
+// @version      0.0.23
+// @description  Plan build-based training, switch visible gyms on request and confirm each batch.
 // @author       sLurpiixD
 // @license      GPL-3.0-only
 // @homepageURL  https://github.com/sLurpiixD/stat-build-tracker
@@ -432,7 +432,7 @@ GM_addStyle(`
   }
 
   function planTraining({ values, build, limits, gains, slots, protect, bounds = gains, skipAbove = false, gainAt = null,
-    cost = 1, spent = {}, steadfast = {}, normal = gains, happy = 0 }) {
+    cost = 1, spent = {}, steadfast = {}, normal = gains, happy = 0, preferred = null }) {
     const total = statNames.reduce((sum, k) => sum + values[k], 0);
     const gap = k => build[k] - (total ? values[k] / total * 100 : 0);
     const ranked = statNames.filter(k => build[k] > 0).sort((a,b) => gap(b) - gap(a));
@@ -488,7 +488,8 @@ GM_addStyle(`
       if (!eligible.length) break;
       // Only the first batch is submitted. Favor a safe shortfall during catch-up.
       const deficits = !stat && !balanced ? eligible.filter(belowTarget) : [];
-      const pick = (deficits.length ? deficits : eligible).reduce((a,b) => due(b,i) > due(a,i) ? b : a);
+      const choices = deficits.length ? deficits : eligible;
+      const pick = !stat && choices.includes(preferred) ? preferred : choices.reduce((a,b) => due(b,i) > due(a,i) ? b : a);
       if (!stat) stat = pick;
       counts[pick]++;
       projected[pick] += step(pick, true);
@@ -517,7 +518,7 @@ GM_addStyle(`
     resetTrainButton();
   }
 
-  function requestEnergy(prepare) {
+  function requestEnergy(prepare, swapped = null) {
     if (!apiKey || reading || pending || !focused()) return;
     invalidateEnergy();
     reading = true;
@@ -553,7 +554,7 @@ GM_addStyle(`
       refreshStats();
       if (prepare && latestStats && !pending) {
         lastAction = performance.now();
-        prepareBatch();
+        prepareBatch(swapped);
       }
       setTimeout(() => {
         if (token === requestId && freshEnergy() == null && focused()) refreshStats();
@@ -569,9 +570,121 @@ GM_addStyle(`
     } catch { finish(); }
   }
 
-  function prepareBatch() {
-    updateTrainingGuide(latestStats, loadBuilds()[id("buildSelector").value], true);
-    if (reviewedPlan) setTrainAmount();
+  // A swap only forwards the user's explicit click to one visible Activate control.
+  let swapOffer = null, switching = null, swapTimer = null;
+  function gymActivations() {
+    const found = new Map();
+    for (const button of observedRoot.querySelectorAll('button, a, [role="button"], input[type="button"]')) {
+      const label = (button.textContent || button.value || "").trim();
+      const aria = button.getAttribute("aria-label") || "";
+      if (!/^activate(?: gym)?$/i.test(label || aria) ||
+          /buy|purchase|join|membership|\$/i.test([aria, button.title, button.value, button.getAttribute("href")].join(" ")) ||
+          !button.isConnected || !button.getClientRects().length || button.disabled ||
+          button.closest("[hidden], [inert], [aria-disabled=true], [aria-hidden=true], [disabled]") ||
+          button.matches(":disabled") || (button.checkVisibility && !button.checkVisibility({visibilityProperty:true,opacityProperty:true}))) continue;
+      for (let card = button.parentElement; card && card !== observedRoot; card = card.parentElement) {
+        if (/buy membership|purchase membership/i.test(card.textContent)) break;
+        const labels = [...card.querySelectorAll('[data-gym-name], h2, h3, h4, h5, strong, b, span, [class*="name" i], [class*="title" i], img[alt], [title]')];
+        const rows = new Set([card.dataset?.gymName, ...labels.flatMap(el =>
+          [el.dataset?.gymName, el.alt, el.title, el.textContent?.trim()])].map(lookupGym).filter(Boolean));
+        if (!rows.size) continue;
+        if (rows.size === 1 && [...card.querySelectorAll('button, a, [role="button"], input[type="button"]')]
+          .filter(el => /^activate(?: gym)?$/i.test((el.textContent || el.value || el.getAttribute("aria-label") || "").trim())).length === 1) {
+          const [row] = rows;
+          if (row[0] !== "Jail Gym (Crims Gym)") found.set(row, found.has(row) ? null : button);
+        }
+        break;
+      }
+    }
+    return [...found].filter(([,button]) => button);
+  }
+
+  function findSwap(stats, build, ctx, active, energy, plan, limits, protect, skipAbove, happy, steadfast) {
+    if (!active || !unit(energy) || !active[1] || active[0] === "Jail Gym (Crims Gym)") return null;
+    const total = statNames.reduce((n,k) => n + stats.values[k], 0);
+    const gap = k => build[k] * total / 100 - stats.values[k];
+    const missing = statNames.filter((k,i) => build[k] > 0 && gap(k) > 0 &&
+      (!active[i+2] || energy < active[1]) && (!plan.stat || gap(k) > gap(plan.stat)))
+      .sort((a,b) => gap(b) - gap(a));
+    if (!missing.length && !plan.stat) return null;
+    const options = gymActivations();
+    for (const k of [...missing, ...(plan.stat ? [plan.stat] : [])]) {
+      const col = statNames.indexOf(k) + 2;
+      const minimum = limits[k] ? active[col] : 0;
+      for (const [row,button] of options.slice().sort(([a],[b]) => b[col]-a[col] || a[1]-b[1])) {
+        if (row === active || row[col] <= minimum || row[1] > energy) continue;
+        if (row[6]) {
+          const trained = statNames.filter((stat,i) => row[i+2] > 0);
+          const others = statNames.filter(stat => !trained.includes(stat)).map(stat => stats.values[stat]);
+          const required = 1.25 * (trained.length === 1 ? Math.max(...others) : others.reduce((a,b) => a+b,0));
+          if (trained.reduce((n,stat) => n + stats.values[stat],0) < required) continue;
+        }
+        // Apply the existing specialist guard to a single prospective train.
+        const learned = modifiers.get([row[0], row[1], k, steadfast[k] || 0].join("/"));
+        const bound = baseGain(stats.values[k], happy ?? 99999, row[col], row[1]) *
+          (learned ? Math.max(1.25, learned * 1.15) : 2);
+        const test = planTraining({values:stats.values, build, limits:{[k]:1}, slots:1,
+          gains:{[k]:bound}, protect, skipAbove, steadfast});
+        if (test.stat !== k) continue;
+        const signature = JSON.stringify([ctx.identity, active[0], energy, stats.values, build, skipAbove, k, row[0]]);
+        return {row,button,stat:k,signature,from:ctx.identity,build:id("buildSelector").value};
+      }
+    }
+    return null;
+  }
+
+  function stopSwitch(message) {
+    switching = null;
+    clearTimeout(swapTimer);
+    swapTimer = null;
+    resetTrainButton();
+    if (id("buildPlanTraining")) {
+      id("buildPlanTraining").disabled = !!pending || reading;
+      id("buildFillStatus").textContent = message;
+    }
+  }
+
+  function activateGym(offer) {
+    invalidateEnergy();
+    switching = offer;
+    const control = id("buildPlanTraining");
+    control.disabled = true;
+    control.textContent = "Switching…";
+    id("buildFillStatus").textContent = "Waiting for " + offer.row[0] + ".";
+    swapTimer = setTimeout(() => {
+      if (switching === offer) stopSwitch("Gym switch unconfirmed. Check Torn and plan again.");
+    }, 12000);
+    try { offer.button.click(); }
+    catch { stopSwitch("Could not activate this gym. Check Torn and plan again."); }
+  }
+
+  function checkSwitch() {
+    const offer = switching;
+    if (!offer || !focused() || !latestStats || !observedRoot) return;
+    const ctx = gymContext();
+    if (offer.build !== id("buildSelector").value) return stopSwitch("Build changed. Plan again.");
+    if (ctx.identity === offer.from || (ctx.cost && ctx.cost !== offer.row[1]) || (!apiKey && !unit(ctx.energy))) return;
+    const page = lookupGym(ctx.gym);
+    if (page !== offer.row && !(apiKey && !page && ctx.gymId)) return;
+    if (![...observedRoot.querySelectorAll("button")].some(b => trainButtonStat(b) === offer.stat &&
+        b.getClientRects().length && !b.matches(":disabled, [aria-disabled='true']") && quantityField(b))) return;
+    stopSwitch("");
+    if (apiKey) requestEnergy(true, offer);
+    else prepareBatch(offer);
+  }
+
+  function prepareBatch(swapped = null) {
+    const build = loadBuilds()[id("buildSelector").value];
+    resetTrainButton();
+    updateTrainingGuide(latestStats, build, true, swapped);
+    if (swapped && (recommendation?.stat !== swapped.stat || swapped.build !== id("buildSelector").value ||
+        (apiKey && lookupGym(snapshot?.gym) !== swapped.row) ||
+        (!apiKey && lookupGym(gymContext().gym) !== swapped.row))) {
+      resetTrainButton();
+      id("buildFillStatus").textContent = "Gym or recommendation changed. Verify the active gym and plan again.";
+      return;
+    }
+    if (!swapOffer && reviewedPlan) setTrainAmount(swapped);
   }
   let pending = null;
   let guided = false;
@@ -700,6 +813,7 @@ GM_addStyle(`
   let preparedTrain = null;
 
   function resetTrainButton() {
+    swapOffer = null;
     preparedTrain = null;
     const control = id("buildPlanTraining");
     if (control) {
@@ -725,7 +839,7 @@ GM_addStyle(`
 
   let recommendation = null;
 
-  function updateTrainingGuide(stats, build, review = false) {
+  function updateTrainingGuide(stats, build, review = false, swapped = null) {
     if (!validBuild(build)) return;
     const ctx = gymContext();
     if (review) guided = true;
@@ -787,7 +901,7 @@ GM_addStyle(`
       energy == null && !Object.keys(limits).length ? { message: "Connect Torn API to read your energy." } :
       !cost && !slots ? { message: "Could not verify this gym's cost. Refresh the gym." } :
       planTraining({ values: stats.values, build, limits, gains, gainAt, slots, protect, skipAbove,
-        cost: cost || 1, spent, steadfast, normal, happy });
+        cost: cost || 1, spent, steadfast, normal, happy, preferred: swapped?.stat || preparedTrain?.swapped?.stat });
     id("sbSplit").textContent = plan.counts && cost ?
       "Current plan · " + statLine(Object.fromEntries(statNames.map(k => [k, (plan.counts[k] || 0) * cost])), "E") : "";
     const next = plan.stat, batch = plan.batch;
@@ -815,6 +929,25 @@ GM_addStyle(`
     id("buildPlanTraining").disabled = !!pending || reading;
     if (!preparedTrain) id("buildPlanTraining").textContent = pending ? "Training…" : reading ? "Checking…" : "Plan training";
     const status = id("buildTrainingStatus");
+    if (switching) {
+      id("buildPlanTraining").disabled = true;
+      id("buildPlanTraining").textContent = "Switching…";
+      return;
+    }
+    if ((review || swapOffer) && !swapped && !pending && !waiting && !reading && !conflict && !mismatch) {
+      const offer = findSwap(stats, build, ctx, row, energy, plan, limits, protect, skipAbove, happy, steadfast);
+      if (offer && (review || (offer.signature === swapOffer.signature && offer.button === swapOffer.button))) {
+        swapOffer = offer;
+        id("buildPlanTraining").textContent = "Swap to " + offer.row[0];
+        const col = statNames.indexOf(offer.stat)+2;
+        status.textContent = offer.stat + " · " + row[col] + " → " + offer.row[col] + " dots · " + offer.row[1] + " E/train";
+        id("sbSplit").textContent = "";
+        id("buildFillStatus").textContent = "Swap only. Review the new quantity before training.";
+        clearTrainingMarks(observedRoot);
+        return;
+      }
+    }
+    if (swapOffer) resetTrainButton();
     if (pending) {
       status.textContent = "Waiting for " + pending.stat + " ×" + pending.batch + ".";
     } else if (!next) {
@@ -842,7 +975,7 @@ GM_addStyle(`
     return null;
   }
 
-  function setTrainAmount() {
+  function setTrainAmount(swapped = null) {
     const buttons = [...observedRoot.querySelectorAll('button[data-build-training="next"][data-build-batch]')]
       .filter(button => button.getClientRects().length && !button.matches(":disabled, [aria-disabled='true']"));
     const button = buttons.length === 1 ? buttons[0] : null;
@@ -866,7 +999,7 @@ GM_addStyle(`
     const stat = trainButtonStat(button);
     const label = "Train " + stat[0].toUpperCase() + stat.slice(1) + " ×" + quantity;
     if (field.value === String(quantity) && field.isConnected && button.isConnected && field.validity?.valid !== false) {
-      preparedTrain = { button, field, signature: reviewedPlan };
+      preparedTrain = { button, field, signature: reviewedPlan, swapped };
       id("buildPlanTraining").textContent = label;
       status.textContent = "";
     } else {
@@ -886,7 +1019,7 @@ GM_addStyle(`
     const plan = recommendation;
     const matches = plan && button === plan.button && plan.field.value === String(plan.batch) &&
       plan.field.validity?.valid !== false;
-    if (pending || (guided && lockEnabled && plan && (!matches || !focused()))) {
+    if (pending || switching || (guided && lockEnabled && (swapOffer || (plan && (!matches || !focused()))))) {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!pending) id("buildFillStatus").textContent = "Press Plan training to refresh the quantity or turn off the lock.";
@@ -944,6 +1077,7 @@ GM_addStyle(`
     }
     latestStats = stats;
     displayStats(stats, observedRoot);
+    if (switching) checkSwitch();
   }
 
   const gymObserver = new MutationObserver(refreshStats);
@@ -1130,7 +1264,7 @@ GM_addStyle(`
                   <tr><th scope="row">Data sharing</th><td>Only you. No data goes to the developer or third parties.</td></tr>
                   <tr><th scope="row">Purpose of use</th><td>Read energy, happiness and active gym to estimate gains and plan your training.</td></tr>
                   <tr><th scope="row">Key storage and sharing</th><td>Saved in Tampermonkey for this script and sent only to api.torn.com. Disconnect to delete the saved key.</td></tr>
-                  <tr><th scope="row">Key access level</th><td>Minimal Access. Reads bars and gym on connection and when planning. Optional perks access reads Steadfast in the same request. Fill from Torn requests public item market values only when clicked.</td></tr>
+                  <tr><th scope="row">Key access level</th><td>Minimal Access. Reads bars and gym on connection, when planning and after a confirmed swap. Optional perks access reads Steadfast in the same request. Fill from Torn requests public item market values only when clicked.</td></tr>
                 </tbody>
               </table>
               <button type="button" id="trackerEnterKey">Enter API key</button>
@@ -1312,7 +1446,15 @@ GM_addStyle(`
       const now = performance.now();
       if (now - lastAction < 650) return;
       lastAction = now;
-      if (reading) return;
+      if (reading || switching) return;
+      if (swapOffer) {
+        const previousSwap = swapOffer;
+        refreshStats();
+        if (latestStats && swapOffer && swapOffer.signature === previousSwap.signature && swapOffer.button === previousSwap.button &&
+            swapOffer.build === previousSwap.build && (!apiKey || freshEnergy() != null)) activateGym(swapOffer);
+        else resetTrainButton();
+        return;
+      }
       if (apiKey && (!preparedTrain || freshEnergy() == null)) {
         requestEnergy(true);
         return;
@@ -1563,6 +1705,7 @@ GM_addStyle(`
 
   function resume() {
     if (!focused()) {
+      if (switching) stopSwitch("Check the active gym and plan again.");
       invalidateEnergy();
       return;
     }
@@ -1570,7 +1713,10 @@ GM_addStyle(`
     refreshStats();
   }
   window.addEventListener("focus", resume);
-  window.addEventListener("blur", () => invalidateEnergy());
+  window.addEventListener("blur", () => {
+    if (switching) stopSwitch("Check the active gym and plan again.");
+    invalidateEnergy();
+  });
   document.addEventListener("visibilitychange", resume);
   document.addEventListener("input", event => {
     if (focused() && event.isTrusted && observedRoot?.contains(event.target)) refreshStats();

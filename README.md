@@ -9,7 +9,14 @@ A Tampermonkey userscript by [sLurpiixD](https://github.com/sLurpiixD) that comp
 1. Install [Tampermonkey](https://www.tampermonkey.net/), open the install link above and confirm the installation.
 2. Open or reload the gym. Choose a preset or create a custom build using percentages that add up to 100.
 3. Press **Plan training**. Check the recommended stat, quantity and energy cost.
-4. Press the same button again to train the displayed batch. Repeat for your next batch, including after a refill.
+4. If **Swap to …** appears, press it once to activate the named gym. Wait for the new stat, quantity and energy cost. Otherwise go straight to Train.
+5. Press **Train** to submit only the displayed batch. Repeat after each batch or refill.
+
+### Gym switching (0.0.23)
+
+Keep Torn’s gym list visible while planning. The tracker compares gym dots for the recommended stat among affordable gyms with a visible, uniquely identified **Activate** button. It keeps the current gym on ties. It can also suggest a gym for a larger shortfall that the active gym cannot train. Unlocking or buying memberships stays manual. A hidden gym or an unrecognized control cannot be compared. Without verified energy and an identified active gym, planning stays in the current gym.
+
+Swap forwards one click to Torn. Once the new gym appears, the tracker recalculates the quantity, using a new energy and gym API reading if connected. If activation cannot be verified, check the gym and plan again. No automatic retries or training.
 
 Each batch needs your confirmation. The tracker never queues or retries training. If the result is uncertain, check your stats in Torn before planning again.
 
@@ -71,7 +78,7 @@ For automatic energy, happiness and gym detection, open **Settings** and select 
 
 | Topic | What the tracker does |
 | --- | --- |
-| Access and purpose | Requests your own `bars` and `gym` and, only when enabled, `perks` for faction gym bonuses from Torn API v2 when connecting or planning. The optional price button requests public item values from Torn v2 `torn/items`. No background polling. |
+| Access and purpose | Requests your own `bars` and `gym` and, only when enabled, `perks` for faction gym bonuses from Torn API v2 when connecting, planning or verifying a requested swap. The optional price button requests public item values from Torn v2 `torn/items`. No background polling. |
 | Key storage | Saves the key in Tampermonkey and sends it only to `api.torn.com`. Disconnect to delete the saved key. Revoke it in Torn to disable it everywhere. |
 | Data sharing | No data goes to the developer or third parties. |
 | Local storage | Remembers builds, the selected build, the training lock, reminder and Steadfast preferences, optional manual bonuses and one day of verified energy totals. |

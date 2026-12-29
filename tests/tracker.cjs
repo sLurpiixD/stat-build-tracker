@@ -639,3 +639,127 @@ for (const alias of ["jail","crims","Jail Gym (Crims Gym)"]) {
 }
 console.log("Forecast cache, training freshness, gym identity and bonus source regression checks passed");
 }
+
+
+{
+function swapFixture(active="Gun Shop", options={}, low=1) {
+  store.clear();
+  storage.setItem("selectedBuild","Balanced");
+  const f=browser(active, options);
+  const original=f.root.querySelectorAll, actions=[];
+  f.root.querySelectorAll=q=>q.startsWith("button, a,") ? actions : original(q);
+  f.items.forEach((item,i)=>item.textContent=names[i]+" "+(i===low?10000:30000));
+  f.addGym=(name, label="Activate")=>{
+    const action=new Element();
+    action.textContent=label;
+    action.calls=0;
+    action.click=()=>{action.calls++;};
+    const title=Object.assign(new Element(),{textContent:name});
+    action.parentElement={parentElement:f.root,textContent:name+" "+label,
+      querySelectorAll:q=>q.startsWith("button, a,")?[action]:[title]};
+    actions.push(action);
+    return action;
+  };
+  f.move=(name,cost=10)=>{
+    f.root.dataset.gymId=name;
+    f.root.dataset.energyPerTrain=String(cost);
+    f.refresh();
+  };
+  f.label=()=>f.ids.buildPlanTraining.textContent;
+  return f;
+}
+const initial=submissions;
+const g=swapFixture(), apollo=g.addGym("Apollo Gym");
+g.addGym("George's","Buy membership");
+g.press();
+check(g.label()==="Swap to Apollo Gym" && !apollo.calls,"plan selects higher defense dots, no auto click");
+g.press(100);
+g.press(800,false);
+check(!apollo.calls,"rapid and synthetic swaps blocked");
+g.press();
+check(apollo.calls===1 && submissions===initial && g.ids.buildPlanTraining.disabled,"swap never trains");
+g.press();
+check(apollo.calls===1,"no repeat activation");
+g.move("Apollo Gym");
+check(g.label().startsWith("Train Defense") && submissions===initial,"prepare after observed switch");
+g.press();
+check(submissions===initial+1,"third press submits a single batch");
+const stay=swapFixture("Gun Shop",{},0);
+stay.addGym("Apollo Gym");
+stay.press();
+check(stay.label().startsWith("Train Strength"),"keep better gym");
+stay.press();
+check(submissions===initial+2,"two clicks for active best gym");
+const tie=swapFixture();
+tie.addGym("Gun Shop");
+tie.addGym("Gun Shop","Join");
+tie.addGym("Mr. Isoyamas").disabled=true;
+tie.addGym("George's").getClientRects=()=>[];
+tie.addGym("Apollo Gym");
+tie.addGym("Apollo Gym");
+tie.press();
+check(tie.label().startsWith("Train Defense"),"ignore hidden, disabled and duplicate controls");
+const changed=swapFixture(), lost=changed.addGym("Apollo Gym");
+changed.press();
+lost.disabled=true;
+changed.press();
+check(lost.calls===0 && submissions===initial+2,"vanished offer cannot fall through to train");
+const invalidSpecialist=swapFixture();
+invalidSpecialist.addGym("Mr. Isoyamas");
+invalidSpecialist.press();
+check(invalidSpecialist.label().startsWith("Train Defense"),"ignore specialist outside current ratio");
+function defenseBuild() {
+  const f=swapFixture();
+  f.ids.buildSelector.value="Isoyama + Frontline (29/37/27/7)";
+  f.ids.buildSelector.listeners.change({target:f.ids.buildSelector});
+  f.items.forEach((item,i)=>item.textContent=names[i]+" "+[620339,796972,579002,257913][i]);
+  f.ids.sbManualSF.value="0/20/0/0";
+  f.ids.sbManualSF.listeners.input();
+  return f;
+}
+const specialist=defenseBuild();
+specialist.addGym("Apollo Gym");
+const isoAction=specialist.addGym("Mr. Isoyamas");
+specialist.press();
+check(specialist.label()==="Swap to Mr. Isoyamas","prefer most dots");
+specialist.press();
+specialist.move("Mr. Isoyamas",50);
+check(isoAction.calls===1 && specialist.label()==="Train Defense ×2" && specialist.fields[1].value==="2",
+  "recalculate using new 50E cost");
+const cheap=defenseBuild();
+cheap.energy["data-energy-current"]="40";
+cheap.addGym("Mr. Isoyamas");
+cheap.addGym("Apollo Gym");
+cheap.press();
+check(cheap.label()==="Swap to Apollo Gym","skip unaffordable gym");
+const blocked=swapFixture("Frontline Fitness");
+blocked.move("Frontline Fitness",25);
+blocked.addGym("Gun Shop");
+blocked.press();
+check(blocked.label()==="Swap to Gun Shop","can leave a specialist for a missing stat");
+let reads=0,req;
+const connected=swapFixture("Gun Shop",{GM_getValue:()=>fakeKey,GM_xmlhttpRequest:r=>{reads++;req=r;}});
+const respond=name=>req.onload({status:200,responseText:JSON.stringify({bars:{energy:{current:100},happy:{current:5025}},gym:{name}})});
+const apiAction=connected.addGym("Apollo Gym");
+connected.press(); respond("Gun Shop");
+check(connected.label()==="Swap to Apollo Gym","API swap offered");
+connected.press();
+check(apiAction.calls===1 && reads===1,"swap waits for destination");
+connected.move("Apollo Gym");
+check(reads===2,"refresh API once after switch");
+respond("Apollo Gym");
+check(connected.label().startsWith("Train Defense") && submissions===initial+2,"verified API swap ready");
+connected.press();
+check(submissions===initial+3,"API click confirms only once");
+const conflict=swapFixture("Gun Shop",{GM_getValue:()=>fakeKey,GM_xmlhttpRequest:r=>{req=r;}});
+conflict.addGym("Apollo Gym");
+conflict.press();respond("Gun Shop");conflict.press();conflict.move("Apollo Gym");respond("Gun Shop");
+check(conflict.label()==="Plan training" && submissions===initial+3,"reject stale API after activation");
+let timeout;
+const stuck=swapFixture("Gun Shop",{setTimeout:(fn,delay)=>{if(delay===12000)timeout=fn;}});
+const stuckButton=stuck.addGym("Apollo Gym");
+stuck.press();stuck.press();timeout();
+check(!stuck.ids.buildPlanTraining.disabled && stuck.label()==="Plan training" && stuckButton.calls===1 &&
+  submissions===initial+3,"timeout does not retry, train or strand the button");
+console.log("Gym swap checks passed");
+}
