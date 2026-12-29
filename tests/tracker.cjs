@@ -655,7 +655,7 @@ function swapFixture(active="Gun Shop", options={}, low=1) {
     action.calls=0;
     action.click=()=>{action.calls++;};
     const title=Object.assign(new Element(),{textContent:name});
-    action.parentElement={parentElement:f.root,textContent:name+" "+label,
+    action.parentElement={parentElement:f.root,dataset:{owned:"true"},textContent:name+" "+label,
       querySelectorAll:q=>q.startsWith("button, a,")?[action]:[title]};
     actions.push(action);
     return action;
@@ -747,6 +747,9 @@ connected.press();
 check(apiAction.calls===1 && reads===1,"swap waits for destination");
 connected.move("Apollo Gym");
 check(reads===2,"refresh API once after switch");
+connected.buttons[2].click(true);
+check(submissions===initial+2 && connected.buttons.every(b=>b.dataset.buildTraining==="locked"),
+  "lock covers native clicks during post-swap API verification");
 respond("Apollo Gym");
 check(connected.label().startsWith("Train Defense") && submissions===initial+2,"verified API swap ready");
 connected.press();
@@ -762,4 +765,66 @@ stuck.press();stuck.press();timeout();
 check(!stuck.ids.buildPlanTraining.disabled && stuck.label()==="Plan training" && stuckButton.calls===1 &&
   submissions===initial+3,"timeout does not retry, train or strand the button");
 console.log("Gym swap checks passed");
+
+for(const attrs of [{},{owned:"false"},{owned:"true",locked:"true"},{owned:"true",membership:"expired"}]) {
+  const x=swapFixture(), action=x.addGym("Apollo Gym");
+  action.parentElement.dataset=attrs;
+  x.press();
+  check(x.label().startsWith("Train Defense") && !action.calls,"ignore unconfirmed or locked membership");
+}
+const unowned=swapFixture(), paid=unowned.addGym("Apollo Gym");
+paid.parentElement.textContent+=" $7,500,000";
+unowned.press();
+check(unowned.label().startsWith("Train Defense"),"skip price prompt even with positive ownership marker");
+const revoked=swapFixture(), dropped=revoked.addGym("Apollo Gym");
+revoked.press(); dropped.parentElement.dataset.owned="false"; revoked.press();
+check(!dropped.calls && revoked.label()==="Plan training","recheck ownership at click time");
+const known=swapFixture("Apollo Gym");
+known.move("Gun Shop");
+const priorGym=known.addGym("Apollo Gym");
+priorGym.parentElement.dataset={};
+known.press();
+check(known.label()==="Swap to Apollo Gym","previously active gym accepted in same page session");
+const inactive=swapFixture();
+inactive.root.querySelector=q=>q.includes("gymName")?{textContent:"Apollo Gym",dataset:{}}:null;
+inactive.addGym("Apollo Gym");
+inactive.press();
+check(inactive.label()==="Swap to Apollo Gym" && inactive.ids.energySource.textContent.includes("Gun Shop"),
+  "inactive label cannot override current gym");
+const query=inactive.root.querySelectorAll;
+inactive.root.querySelectorAll=q=>q.startsWith("[data-active-gym]")?[Object.assign(new Element(),{dataset:{activeGym:"Apollo Gym"}})]:query(q);
+inactive.refresh();
+check(inactive.label()==="Plan training" && inactive.ids.buildTrainingStatus.textContent.includes("Gym changed"),
+  "conflicting active markers block swap and training");
+
+for (const result of ["Apollo Gym","Gun Shop"]) {
+  let timer, count=0;
+  const x=swapFixture("",{GM_getValue:()=>fakeKey,GM_xmlhttpRequest:r=>{req=r;count++;},
+    setTimeout:(fn,ms)=>{if(ms===1500)timer=fn;}});
+  const action=x.addGym("Apollo Gym");
+  x.press();respond("Gun Shop");x.press();
+  check(action.calls===1 && count===1 && timer,"wait for API-only switch");
+  timer();timer();
+  check(count===2 && action.calls===1,"exactly one API-only verification and activation");
+  x.buttons[2].click(true);
+  respond(result);
+  check(submissions===initial+3 && (result==="Apollo Gym"?x.label().startsWith("Train Defense"):x.label()==="Plan training"),
+    "only the verified destination can prepare a batch");
+}
+for(const e of [10,20,30,40]) {
+  const x=defenseBuild();
+  x.items.forEach((item,i)=>item.textContent=names[i]+" "+[290000,370000,270000,70000][i]);
+  x.energy["data-energy-current"]=String(e);
+  x.move("Mr. Isoyamas",50);
+  x.addGym("Gun Shop");x.addGym("Apollo Gym");
+  x.ids.skipOverTarget.checked=true;
+  x.press();
+  check(x.label().startsWith("Swap to "),"exact target can use affordable gym at "+e+"E");
+  const dest=x.label().slice(8);
+  x.press();x.move(dest,10);
+  const batch=Number(x.label().split("×")[1]);
+  check(x.label().startsWith("Train ") && batch>0 && batch*10<=e && submissions===initial+3,
+    "balanced swap respects whole trains and never spends energy by itself");
+}
+console.log("Ownership, active identity, swap lock, API-only and remaining energy checks passed");
 }

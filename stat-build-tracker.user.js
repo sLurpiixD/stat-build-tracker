@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Battle Stat Builds
 // @namespace    http://tampermonkey.net/
-// @version      0.0.23
+// @version      0.0.24
 // @description  Plan build-based training, switch visible gyms on request and confirm each batch.
 // @author       sLurpiixD
 // @license      GPL-3.0-only
@@ -572,6 +572,25 @@ GM_addStyle(`
 
   // A swap only forwards the user's explicit click to one visible Activate control.
   let swapOffer = null, switching = null, swapTimer = null;
+  // Never infer ownership from Activate alone. Forget visits on reload or key changes.
+  const visitedGyms = new Set();
+  function ownedGym(button, card, row) {
+    let owned = visitedGyms.has(row);
+    for (let node = button; node && node !== observedRoot; node = node.parentElement) {
+      const data = node.dataset || {};
+      const flags = [data.owned, data.gymOwned, data.member, data.membership, data.purchased];
+      if (flags.some(v => /^(false|0|no|none|unowned|expired|inactive|locked)$/i.test(v)) ||
+          /^(true|1|yes|locked)$/i.test(data.locked) || /^(false|0|no)$/i.test(data.unlocked) ||
+          /(?:^|[\s_-])(?:locked|unowned|not-owned|not-member)(?:$|[\s_-])/i.test(node.className || "")) return false;
+      if (node === card || node === button) {
+        if (flags.some(v => /^(true|1|yes|owned|purchased|member|active)$/i.test(v))) owned = true;
+      }
+    }
+    const words = card.textContent || "";
+    if (/\b(?:buy|purchase|join|unowned|locked|not owned|not a member|membership required)\b|\$\s*\d/i.test(words)) return false;
+    return owned || /\b(?:membership (?:active|owned|purchased)|already a member)\b/i.test(words);
+  }
+
   function gymActivations() {
     const found = new Map();
     for (const button of observedRoot.querySelectorAll('button, a, [role="button"], input[type="button"]')) {
@@ -591,7 +610,7 @@ GM_addStyle(`
         if (rows.size === 1 && [...card.querySelectorAll('button, a, [role="button"], input[type="button"]')]
           .filter(el => /^activate(?: gym)?$/i.test((el.textContent || el.value || el.getAttribute("aria-label") || "").trim())).length === 1) {
           const [row] = rows;
-          if (row[0] !== "Jail Gym (Crims Gym)") found.set(row, found.has(row) ? null : button);
+          if (row[0] !== "Jail Gym (Crims Gym)" && ownedGym(button, card, row)) found.set(row, found.has(row) ? null : button);
         }
         break;
       }
@@ -603,14 +622,14 @@ GM_addStyle(`
     if (!active || !unit(energy) || !active[1] || active[0] === "Jail Gym (Crims Gym)") return null;
     const total = statNames.reduce((n,k) => n + stats.values[k], 0);
     const gap = k => build[k] * total / 100 - stats.values[k];
-    const missing = statNames.filter((k,i) => build[k] > 0 && gap(k) > 0 &&
-      (!active[i+2] || energy < active[1]) && (!plan.stat || gap(k) > gap(plan.stat)))
+    const missing = statNames.filter((k,i) => build[k] > 0 &&
+      (!plan.stat || (gap(k) > 0 && (!active[i+2] || energy < active[1]) && gap(k) > gap(plan.stat))))
       .sort((a,b) => gap(b) - gap(a));
     if (!missing.length && !plan.stat) return null;
     const options = gymActivations();
     for (const k of [...missing, ...(plan.stat ? [plan.stat] : [])]) {
       const col = statNames.indexOf(k) + 2;
-      const minimum = limits[k] ? active[col] : 0;
+      const minimum = plan.stat && limits[k] ? active[col] : 0;
       for (const [row,button] of options.slice().sort(([a],[b]) => b[col]-a[col] || a[1]-b[1])) {
         if (row === active || row[col] <= minimum || row[1] > energy) continue;
         if (row[6]) {
@@ -656,16 +675,23 @@ GM_addStyle(`
     }, 12000);
     try { offer.button.click(); }
     catch { stopSwitch("Could not activate this gym. Check Torn and plan again."); }
+    // Same-cost swaps may produce no identifiable DOM change. Verify once, never retry the click.
+    if (apiKey && switching === offer) setTimeout(() => {
+      if (switching === offer && focused() && observedRoot?.isConnected &&
+          observedRoot === id("gymroot") && !reading && !pending) checkSwitch(true);
+    }, 1500);
   }
 
-  function checkSwitch() {
+  function checkSwitch(verifyUnknown = false) {
     const offer = switching;
     if (!offer || !focused() || !latestStats || !observedRoot) return;
     const ctx = gymContext();
     if (offer.build !== id("buildSelector").value) return stopSwitch("Build changed. Plan again.");
-    if (ctx.identity === offer.from || (ctx.cost && ctx.cost !== offer.row[1]) || (!apiKey && !unit(ctx.energy))) return;
     const page = lookupGym(ctx.gym);
-    if (page !== offer.row && !(apiKey && !page && ctx.gymId)) return;
+    const apiOnly = verifyUnknown && apiKey && !page && !ctx.gymId;
+    if (ctx.ambiguous || (!apiOnly && ctx.identity === offer.from) ||
+        (ctx.cost && ctx.cost !== offer.row[1]) || (!apiKey && !unit(ctx.energy))) return;
+    if (page !== offer.row && !(apiKey && !page && (ctx.gymId || apiOnly))) return;
     if (![...observedRoot.querySelectorAll("button")].some(b => trainButtonStat(b) === offer.stat &&
         b.getClientRects().length && !b.matches(":disabled, [aria-disabled='true']") && quantityField(b))) return;
     stopSwitch("");
@@ -706,14 +732,36 @@ GM_addStyle(`
   }
 
   function gymContext() {
-    const label = observedRoot.querySelector('[data-active-gym], [class*="gymName"], [class*="gym-name"], [class*="currentGym"] h4, [aria-selected="true"]');
-    const code = String(observedRoot.dataset.gymId || label?.dataset.activeGym || "");
-    const name = label?.textContent.trim() || "";
-    const gym = lookupGym(name) ? name : code || name;
+    // A gym list can contain many inactive .gymName labels. Only inspect active markers.
+    const markers = [...observedRoot.querySelectorAll('[data-active-gym], [class*="currentGym"] h4, [aria-selected="true"], [aria-current="true"]')];
+    const codes = new Set(), rows = new Set();
+    function identify(value) {
+      const v = String(value || "").trim();
+      if (/^\d+$/.test(v)) codes.add(v);
+      const row = lookupGym(v);
+      if (row) rows.add(row);
+    }
+    identify(observedRoot.dataset.gymId);
+    identify(observedRoot.dataset.activeGym);
+    for (const el of markers) {
+      if (el.closest?.("[hidden], [inert], [aria-hidden=true]") || !el.getClientRects().length) continue;
+      const data = el.dataset || {};
+      if (/^(false|no)$/i.test(data.activeGym)) continue;
+      if (data.activeGym == null && !data.gymId && !lookupGym(data.gymName) && !lookupGym(el.textContent?.trim()) &&
+          !el.matches?.('[class*="currentGym"] h4')) continue;
+      identify(data.activeGym);
+      identify(data.gymId);
+      identify(data.gymName);
+      if (lookupGym(el.textContent?.trim())) identify(el.textContent);
+    }
+    const ambiguous = rows.size > 1 || codes.size > 1;
+    const code = [...codes][0] || "";
+    const name = [...rows][0]?.[0] || "";
+    const gym = ambiguous ? "" : name || code || String(observedRoot.dataset.gymId || "");
     const cost = Number(observedRoot.querySelector("[data-energy-per-train]")?.dataset.energyPerTrain ||
       observedRoot.dataset.energyPerTrain ||
       observedRoot.textContent.match(/(\d+)\s*(?:energy|E)\s*(?:per|\/)\s*train\b/i)?.[1]);
-    return { gym, gymId: /^\d+$/.test(code) ? code : "", identity: JSON.stringify([code, name, cost]),
+    return { gym, gymId: code, ambiguous, identity: JSON.stringify([code, name, cost, ambiguous, observedRoot.dataset.gymId || ""]),
       cost: unit(cost) ? cost : null, energy: currentEnergy() };
   }
 
@@ -892,8 +940,10 @@ GM_addStyle(`
     const staleGym = apiKey && snapshot && (snapshot.requestedGym !== ctx.identity ||
       (ctx.gymId && snapshot.gymId && snapshot.gymId !== ctx.gymId));
     const mismatch = apiKey && !waiting && ctx.energy != null && energy !== ctx.energy;
-    const conflict = staleGym || row && ((ctx.cost && ctx.cost !== row[1]) ||
+    const conflict = ctx.ambiguous || staleGym || row && ((ctx.cost && ctx.cost !== row[1]) ||
       (lookupGym(ctx.gym) && lookupGym(ctx.gym)[0] !== row[0]));
+    if (!conflict && row && !switching && (lookupGym(ctx.gym) === row || (!waiting && lookupGym(snapshot?.gym) === row)))
+      visitedGyms.add(row);
     const plan = waiting ? { message: "" } :
       conflict ? { message: "Gym changed. Press Plan training again when the gym finishes loading." } :
       mismatch ? { message: "Energy differs · gym " + ctx.energy + " E, API " + energy + " E. Wait for them to agree and plan again." } :
@@ -917,7 +967,7 @@ GM_addStyle(`
     reviewedPlan = recommendation?.signature || null;
     clearTrainingMarks(observedRoot);
     for (const [node] of buttons) {
-      if (pending || (guided && lockEnabled && button && node !== button)) node.dataset.buildTraining = "locked";
+      if (pending || switching || (guided && lockEnabled && (reading || (button && node !== button)))) node.dataset.buildTraining = "locked";
       else if (guided && node === button) {
         node.dataset.buildTraining = "next";
         node.dataset.buildBatch = batch;
@@ -1019,7 +1069,7 @@ GM_addStyle(`
     const plan = recommendation;
     const matches = plan && button === plan.button && plan.field.value === String(plan.batch) &&
       plan.field.validity?.valid !== false;
-    if (pending || switching || (guided && lockEnabled && (swapOffer || (plan && (!matches || !focused()))))) {
+    if (pending || switching || (guided && lockEnabled && (reading || swapOffer || (plan && (!matches || !focused()))))) {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!pending) id("buildFillStatus").textContent = "Press Plan training to refresh the quantity or turn off the lock.";
@@ -1092,7 +1142,7 @@ GM_addStyle(`
     observedRoot = root;
     if (root) gymObserver.observe(root, {
       childList: true, subtree: true, characterData: true,
-      attributeFilter: ["disabled", "aria-disabled", "aria-label", "hidden", "inert", "max", "min", "step", "aria-selected", "data-gym-id", "data-energy-per-train"],
+      attributeFilter: ["disabled", "aria-disabled", "aria-label", "hidden", "inert", "max", "min", "step", "aria-selected", "aria-current", "data-active-gym", "data-gym-name", "data-owned", "data-gym-owned", "data-membership", "data-locked", "data-gym-id", "data-energy-per-train"],
     });
     refreshStats();
   }
@@ -1298,7 +1348,7 @@ GM_addStyle(`
     const {row, cost, gains, base, keys, steadfast, source} = estimateTraining(latestStats, ctx, true);
     const pageGym = lookupGym(ctx.gym);
     const live = apiKey && freshEnergy() != null ? snapshot : null;
-    if (!row || cost !== row[1] || (pageGym && row[0] !== pageGym[0]) ||
+    if (ctx.ambiguous || !row || cost !== row[1] || (pageGym && row[0] !== pageGym[0]) ||
         (live && (live.requestedGym !== ctx.identity ||
         (ctx.gymId && live.gymId && live.gymId !== ctx.gymId)))) {
       output.textContent = "Confirm the active gym via Plan training or wait for the gym to load.";
@@ -1423,6 +1473,7 @@ GM_addStyle(`
       }
       invalidateEnergy();
       forecastReading = null;
+      visitedGyms.clear();
       modifiers.clear();
       apiKey = key.trim();
       id("trackerTerms").hidden = true;
@@ -1437,6 +1488,7 @@ GM_addStyle(`
       id("trackerTerms").hidden = true;
       GM_deleteValue(keyName);
       apiKey = "";
+      visitedGyms.clear();
       modifiers.clear();
       apiError = "";
       refreshStats();

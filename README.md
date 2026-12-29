@@ -12,11 +12,13 @@ A Tampermonkey userscript by [sLurpiixD](https://github.com/sLurpiixD) that comp
 4. If **Swap to …** appears, press it once to activate the named gym. Wait for the new stat, quantity and energy cost. Otherwise go straight to Train.
 5. Press **Train** to submit only the displayed batch. Repeat after each batch or refill.
 
-### Gym switching (0.0.23)
+### Gym switching (0.0.24)
 
-Keep Torn’s gym list visible while planning. The tracker compares gym dots for the recommended stat among affordable gyms with a visible, uniquely identified **Activate** button. It keeps the current gym on ties. It can also suggest a gym for a larger shortfall that the active gym cannot train. Unlocking or buying memberships stays manual. A hidden gym or an unrecognized control cannot be compared. Without verified energy and an identified active gym, planning stays in the current gym.
+Keep Torn’s gym list visible while planning. The tracker compares gym dots for the recommended stat among affordable gyms with a visible, uniquely identified **Activate** button. It keeps the current gym on ties. Activate alone does not establish membership. The tracker also needs an ownership marker or a gym it has seen active on this page. If membership is unclear, switch manually once with the tracker open. Reloading or changing the key clears this visit history. Locked gyms and purchase prompts are excluded. It can also suggest a gym for a larger shortfall that the active gym cannot train. Unlocking or buying memberships stays manual. A hidden gym or an unrecognized control cannot be compared. Without verified energy and an identified active gym, planning stays in the current gym.
 
-Swap forwards one click to Torn. Once the new gym appears, the tracker recalculates the quantity, using a new energy and gym API reading if connected. If activation cannot be verified, check the gym and plan again. No automatic retries or training.
+If the current gym is too expensive, the tracker checks cheaper gyms even at your exact target. Build safeguards still apply. Conflicting active gym indicators block the plan.
+
+Swap forwards one click to Torn. Once the new gym appears, the tracker recalculates the quantity, using a new energy and gym API reading if connected. When only the API identifies the gym, the tracker makes one verification read after a short delay. The training lock covers this check. If activation cannot be verified, check the gym and plan again. No automatic retries or training.
 
 Each batch needs your confirmation. The tracker never queues or retries training. If the result is uncertain, check your stats in Torn before planning again.
 
